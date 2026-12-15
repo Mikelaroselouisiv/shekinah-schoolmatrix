@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -72,7 +72,14 @@ export function PaymentsScreen({}: Props) {
   const [accounts, setAccounts] = useState<BankAccountOption[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [txHasMore, setTxHasMore] = useState(false);
+  const [txLoading, setTxLoading] = useState(false);
   const [txLoadingMore, setTxLoadingMore] = useState(false);
+  const [txSearchInput, setTxSearchInput] = useState('');
+  const [txSearch, setTxSearch] = useState('');
+  const [studentQuery, setStudentQuery] = useState('');
+  const txBusy = useRef(false);
+  const txOffset = useRef(0);
+  const txHasMoreRef = useRef(false);
 
   const [academicYearName, setAcademicYearName] = useState(
     context?.academic_year?.name || '',
@@ -229,32 +236,52 @@ export function PaymentsScreen({}: Props) {
   }, [studentId, academicYearName, serviceId]);
 
   const loadTransactions = useCallback(async (mode: 'reset' | 'more' = 'reset') => {
-    if (mode === 'more') {
-      if (txLoadingMore || !txHasMore) return;
-      setTxLoadingMore(true);
-    }
+    if (txBusy.current) return;
+    if (mode === 'more' && !txHasMoreRef.current) return;
+    txBusy.current = true;
+    const offset = mode === 'more' ? txOffset.current : 0;
+    if (mode === 'more') setTxLoadingMore(true);
+    else setTxLoading(true);
     try {
       const data = await getPaymentTransactions({
         academic_year: filterYear || undefined,
         class_id: filterClass || undefined,
-        limit: 40,
-        offset: mode === 'more' ? transactions.length : 0,
+        q: txSearch || undefined,
+        limit: 30,
+        offset,
       });
-      setTransactions((prev) => (mode === 'more' ? [...prev, ...data.transactions] : data.transactions));
-      setTxHasMore(data.has_more);
+      const list = Array.isArray(data.transactions) ? data.transactions : [];
+      setTransactions((prev) => {
+        const base = mode === 'more' ? prev : [];
+        const seen = new Set(base.map((item) => item.id));
+        const next = [...base, ...list.filter((item) => item?.id && !seen.has(item.id))];
+        txOffset.current = next.length;
+        return next;
+      });
+      txHasMoreRef.current = !!data.has_more && list.length > 0;
+      setTxHasMore(txHasMoreRef.current);
     } catch {
       if (mode === 'reset') {
         setTransactions([]);
+        txOffset.current = 0;
+        txHasMoreRef.current = false;
         setTxHasMore(false);
       }
     } finally {
+      txBusy.current = false;
+      setTxLoading(false);
       setTxLoadingMore(false);
     }
-  }, [filterYear, filterClass, txHasMore, txLoadingMore, transactions.length]);
+  }, [filterYear, filterClass, txSearch]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setTxSearch(txSearchInput.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [txSearchInput]);
 
   useEffect(() => {
     void loadTransactions('reset');
-  }, [filterYear, filterClass]);
+  }, [loadTransactions]);
 
   async function handleSave() {
     setError('');
@@ -362,10 +389,13 @@ export function PaymentsScreen({}: Props) {
       ];
     }
     if (picker === 'student') {
-      return students.map((s) => ({
-        id: s.id,
-        label: studentDisplayName(s),
-      }));
+      const needle = studentQuery.trim().toLowerCase();
+      return students
+        .filter((s) => !needle || studentDisplayName(s).toLowerCase().includes(needle))
+        .map((s) => ({
+          id: s.id,
+          label: studentDisplayName(s),
+        }));
     }
     if (picker === 'service') {
       if (dues.length > 0) {
@@ -383,7 +413,7 @@ export function PaymentsScreen({}: Props) {
       ];
     }
     return [];
-  }, [picker, years, classes, students, services, accounts, dues]);
+  }, [picker, years, classes, students, services, accounts, dues, studentQuery]);
 
   function onPick(id: string) {
     if (picker === 'year') setAcademicYearName(id);
@@ -426,8 +456,19 @@ export function PaymentsScreen({}: Props) {
 
   return (
     <Screen style={{ paddingHorizontal: 0 }}>
-      <FormScrollView contentContainerStyle={styles.content}>
+      <FormScrollView
+        contentContainerStyle={styles.content}
+        scrollEventThrottle={200}
+        onScroll={(event) => {
+          const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
+          if (layoutMeasurement.height + contentOffset.y >= contentSize.height - 180) {
+            void loadTransactions('more');
+          }
+        }}
+      >
         <View style={styles.form}>
+          <Text style={styles.formTitle}>Encaissement</Text>
+          <Text style={styles.formHint}>Classe, élève, puis le service à encaisser.</Text>
           <SelectRow
             label="Année scolaire"
             value={academicYearName || 'Sélectionner'}
@@ -437,7 +478,10 @@ export function PaymentsScreen({}: Props) {
           <SelectRow
             label="Élève"
             value={studentLabel}
-            onPress={() => setPicker('student')}
+            onPress={() => {
+              setStudentQuery('');
+              setPicker('student');
+            }}
             disabled={!classId}
           />
 
@@ -530,23 +574,33 @@ export function PaymentsScreen({}: Props) {
           />
         </View>
 
-        <Text style={styles.section}>Historique</Text>
+        <Text style={styles.section}>Transactions</Text>
+        <TextInput
+          value={txSearchInput}
+          onChangeText={setTxSearchInput}
+          placeholder="Nom de l’élève ou classe"
+          placeholderTextColor={colors.textMuted}
+          style={styles.search}
+          autoCorrect={false}
+        />
         <View style={styles.filters}>
           <SelectRow
-            label="Filtre année"
+            label="Année"
             value={filterYear || 'Toutes'}
             onPress={() => setPicker('filterYear')}
             compact
           />
           <SelectRow
-            label="Filtre classe"
+            label="Classe"
             value={classes.find((c) => c.id === filterClass)?.name || 'Toutes'}
             onPress={() => setPicker('filterClass')}
             compact
           />
         </View>
 
-        {transactions.length === 0 ? (
+        {txLoading && transactions.length === 0 ? (
+          <LoadingBlock />
+        ) : transactions.length === 0 ? (
           <EmptyState title="Aucun paiement" />
         ) : (
           transactions.map((t) => (
@@ -585,20 +639,29 @@ export function PaymentsScreen({}: Props) {
             </View>
           ))
         )}
-        {txHasMore ? (
-          <Button
-            title={txLoadingMore ? 'Chargement…' : 'Plus'}
-            variant="ghost"
-            onPress={() => void loadTransactions('more')}
-            disabled={txLoadingMore}
-          />
+        {txLoadingMore ? (
+          <Muted>Chargement de la suite…</Muted>
+        ) : txHasMore ? (
+          <Muted>Descendez pour la suite</Muted>
+        ) : transactions.length > 0 ? (
+          <Muted>Fin de la liste</Muted>
         ) : null}
       </FormScrollView>
 
       <Modal visible={!!picker} animationType="slide" transparent>
         <Pressable style={styles.modalBackdrop} onPress={() => setPicker(null)}>
           <Pressable style={styles.modalSheet} onPress={(e) => e.stopPropagation()}>
-            <Text style={styles.modalTitle}>Sélection</Text>
+            <Text style={styles.modalTitle}>{picker === 'student' ? 'Élève' : 'Sélection'}</Text>
+            {picker === 'student' ? (
+              <TextInput
+                value={studentQuery}
+                onChangeText={setStudentQuery}
+                placeholder="Nom de l’élève"
+                placeholderTextColor={colors.textMuted}
+                style={styles.search}
+                autoCorrect={false}
+              />
+            ) : null}
             <FlatList
               data={pickerItems}
               keyExtractor={(i, idx) => `${i.id}-${idx}`}
@@ -665,6 +728,19 @@ function SelectRow({
 
 const styles = StyleSheet.create({
   content: { paddingHorizontal: 20, paddingBottom: listBottomPadding(16) },
+  formTitle: { fontSize: 20, fontWeight: '700', color: colors.text },
+  formHint: { fontSize: 13, color: colors.textMuted, marginBottom: 8 },
+  search: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 16,
+    color: colors.text,
+    backgroundColor: colors.surface,
+    marginBottom: 10,
+  },
   form: {
     marginTop: 8,
     backgroundColor: colors.surface,

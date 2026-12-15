@@ -141,6 +141,13 @@ export function DashboardEconomatPage() {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [filterYear, setFilterYear] = useState("");
   const [filterClass, setFilterClass] = useState("");
+  const [txSearchInput, setTxSearchInput] = useState("");
+  const [txSearch, setTxSearch] = useState("");
+  const [studentQuery, setStudentQuery] = useState("");
+  const txHasMoreRef = useRef(false);
+  const txOffsetRef = useRef(0);
+  const txScrollRef = useRef<HTMLDivElement | null>(null);
+  const txSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const [showClassFeeForm, setShowClassFeeForm] = useState(false);
   const [classFeeForm, setClassFeeForm] = useState({
@@ -223,8 +230,9 @@ export function DashboardEconomatPage() {
 
   async function loadTransactions(mode: "reset" | "more" = "reset") {
     if (txBusy.current) return;
-    if (mode === "more" && (!txHasMore || txLoadingMore)) return;
+    if (mode === "more" && !txHasMoreRef.current) return;
     txBusy.current = true;
+    const offset = mode === "more" ? txOffsetRef.current : 0;
     if (mode === "more") setTxLoadingMore(true);
     else {
       setTxLoading(true);
@@ -234,18 +242,28 @@ export function DashboardEconomatPage() {
       const params = new URLSearchParams();
       if (filterYear) params.set("academic_year", filterYear);
       if (filterClass) params.set("class_id", filterClass);
+      if (txSearch) params.set("q", txSearch);
       params.set("limit", String(TX_PAGE));
-      params.set("offset", String(mode === "more" ? transactions.length : 0));
+      params.set("offset", String(offset));
       const res = await fetchWithAuth(`${API_BASE}/economat/transactions?${params}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Erreur");
-      const list: Transaction[] = data.transactions ?? [];
-      setTransactions((prev) => (mode === "more" ? [...prev, ...list] : list));
-      setTxHasMore(!!data.has_more);
+      const list: Transaction[] = Array.isArray(data.transactions) ? data.transactions : [];
+      setTransactions((prev) => {
+        const base = mode === "more" ? prev : [];
+        const seen = new Set(base.map((item) => item.id));
+        const next = [...base, ...list.filter((item) => item?.id && !seen.has(item.id))];
+        txOffsetRef.current = next.length;
+        return next;
+      });
+      txHasMoreRef.current = !!data.has_more && list.length > 0;
+      setTxHasMore(txHasMoreRef.current);
     } catch (e) {
       if (mode === "reset") {
         setError(e instanceof Error ? e.message : "Erreur");
         setTransactions([]);
+        txOffsetRef.current = 0;
+        txHasMoreRef.current = false;
         setTxHasMore(false);
       }
     } finally {
@@ -289,10 +307,29 @@ export function DashboardEconomatPage() {
   }, []);
 
   useEffect(() => {
+    const timer = window.setTimeout(() => setTxSearch(txSearchInput.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [txSearchInput]);
+
+  useEffect(() => {
     if (tab === "paiements") void loadTransactions("reset");
     if (tab === "services" && canSeeServicesAndExemptions) loadClassFees();
     if (tab === "exonerations" && canSeeServicesAndExemptions) loadExemptions();
-  }, [tab, filterYear, filterClass, exemptionFilterYear, canSeeServicesAndExemptions]);
+  }, [tab, filterYear, filterClass, txSearch, exemptionFilterYear, canSeeServicesAndExemptions]);
+
+  useEffect(() => {
+    const root = txScrollRef.current;
+    const target = txSentinelRef.current;
+    if (!root || !target || tab !== "paiements") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) void loadTransactions("more");
+      },
+      { root, rootMargin: "120px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [tab, transactions.length, txHasMore, txLoading]);
 
   useEffect(() => {
     if (paymentForm.class_id) loadStudents(paymentForm.class_id);
@@ -522,6 +559,15 @@ export function DashboardEconomatPage() {
     }
   }
 
+  const studentNeedle = studentQuery.trim().toLowerCase();
+  const visibleStudents = students.filter((student) => {
+    if (!studentNeedle) return true;
+    return `${student.first_name} ${student.last_name} ${student.management_code ?? ""}`
+      .toLowerCase()
+      .includes(studentNeedle);
+  });
+  const selectedStudent = students.find((student) => student.id === paymentForm.student_id);
+
   if (loading) {
     return <div className="animate-pulse text-slate-500">Chargement...</div>;
   }
@@ -564,120 +610,141 @@ export function DashboardEconomatPage() {
       ) : null}
 
       {tab === "paiements" ? (
-        <div className="grid gap-6 xl:grid-cols-2 xl:items-start">
+        <div className="space-y-6">
           <Card>
-            <h3 className="mb-4 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
-              Encaissement
-            </h3>
-            <form onSubmit={handleSubmitPayment} className="space-y-4">
-              <div className="rounded-xl bg-slate-50 p-4 ring-1 ring-slate-100">
-                <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
-                  Élève
-                </p>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Année">
-                    <select
-                      value={paymentForm.academic_year}
-                      onChange={(e) => setPaymentForm((f) => ({ ...f, academic_year: e.target.value }))}
-                      className={FIELD}
-                      required
-                    >
-                      <option value="">Sélectionner</option>
-                      {academicYears.map((y) => (
-                        <option key={y.id} value={y.name}>{y.name}</option>
-                      ))}
-                      {currentYearLabel && !academicYears.some((y) => y.name === currentYearLabel) ? (
-                        <option value={currentYearLabel}>{currentYearLabel}</option>
-                      ) : null}
-                    </select>
-                  </Field>
-                  <Field label="Classe">
-                    <select
-                      value={paymentForm.class_id}
-                      onChange={(e) => setPaymentForm((f) => ({ ...f, class_id: e.target.value, student_id: "" }))}
-                      className={FIELD}
-                      required
-                    >
-                      <option value="">Sélectionner</option>
-                      {classes.map((c) => (
-                        <option key={c.id} value={c.id}>{c.name}</option>
-                      ))}
-                    </select>
-                  </Field>
-                  <div className="sm:col-span-2">
-                    <Field label="Élève">
-                      <select
-                        value={paymentForm.student_id}
-                        onChange={(e) => setPaymentForm((f) => ({ ...f, student_id: e.target.value }))}
-                        className={FIELD}
-                        required
-                        disabled={!paymentForm.class_id}
-                      >
-                        <option value="">Sélectionner</option>
-                        {students.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.management_code ? `${s.management_code} — ` : ""}{s.first_name} {s.last_name}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
+            <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-semibold text-slate-900">Encaissement</h3>
+                <p className="mt-1 text-sm text-slate-500">Choisir la classe, puis l’élève, puis le service.</p>
+              </div>
+              {selectedStudent ? (
+                <span className="rounded-full bg-slate-900 px-3 py-1 text-sm font-medium text-white">
+                  {selectedStudent.first_name} {selectedStudent.last_name}
+                </span>
+              ) : null}
+            </div>
+            <form onSubmit={handleSubmitPayment} className="space-y-5">
+              <div className="grid gap-4 md:grid-cols-3">
+                <Field label="Année">
+                  <select
+                    value={paymentForm.academic_year}
+                    onChange={(e) => setPaymentForm((f) => ({ ...f, academic_year: e.target.value }))}
+                    className={FIELD}
+                    required
+                  >
+                    <option value="">Sélectionner</option>
+                    {academicYears.map((y) => (
+                      <option key={y.id} value={y.name}>{y.name}</option>
+                    ))}
+                    {currentYearLabel && !academicYears.some((y) => y.name === currentYearLabel) ? (
+                      <option value={currentYearLabel}>{currentYearLabel}</option>
+                    ) : null}
+                  </select>
+                </Field>
+                <Field label="Classe">
+                  <select
+                    value={paymentForm.class_id}
+                    onChange={(e) => {
+                      setStudentQuery("");
+                      setPaymentForm((f) => ({ ...f, class_id: e.target.value, student_id: "" }));
+                    }}
+                    className={FIELD}
+                    required
+                  >
+                    <option value="">Sélectionner</option>
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Chercher l’élève">
+                  <input
+                    type="search"
+                    value={studentQuery}
+                    onChange={(e) => setStudentQuery(e.target.value)}
+                    placeholder={paymentForm.class_id ? "Nom de l’élève" : "Choisir une classe"}
+                    className={FIELD}
+                    disabled={!paymentForm.class_id}
+                  />
+                </Field>
+              </div>
+              <div className="max-h-40 overflow-auto rounded-xl ring-1 ring-slate-200">
+                {!paymentForm.class_id ? (
+                  <p className="px-4 py-6 text-sm text-slate-500">La liste des élèves apparaît après le choix de la classe.</p>
+                ) : visibleStudents.length === 0 ? (
+                  <p className="px-4 py-6 text-sm text-slate-500">Aucun élève pour cette recherche.</p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {visibleStudents.map((student) => {
+                      const on = student.id === paymentForm.student_id;
+                      return (
+                        <button
+                          key={student.id}
+                          type="button"
+                          onClick={() => setPaymentForm((f) => ({ ...f, student_id: student.id }))}
+                          className={`flex w-full items-center justify-between px-4 py-2.5 text-left text-sm ${
+                            on ? "bg-slate-900 text-white" : "hover:bg-slate-50"
+                          }`}
+                        >
+                          <span className="font-medium">{student.first_name} {student.last_name}</span>
+                          {student.management_code ? (
+                            <span className={on ? "text-slate-300" : "text-slate-400"}>{student.management_code}</span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
                   </div>
-                </div>
+                )}
               </div>
-              <div className="rounded-xl p-4 ring-1 ring-slate-200">
-                <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
-                  Paiement
-                </p>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Service">
-                    <select
-                      value={paymentForm.service_id}
-                      onChange={(e) => setPaymentForm((f) => ({ ...f, service_id: e.target.value }))}
-                      className={FIELD}
-                      required
-                    >
-                      <option value="">Sélectionner</option>
-                      {feeServices.map((s) => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
-                      ))}
-                    </select>
-                  </Field>
-                  <Field label="Montant">
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={paymentForm.amount_paid}
-                      onChange={(e) => setPaymentForm((f) => ({ ...f, amount_paid: e.target.value }))}
-                      className={FIELD}
-                      required
-                    />
-                  </Field>
-                  <Field label="Date">
-                    <DateInputJJMMAAAA
-                      value={paymentForm.payment_date}
-                      onChange={(payment_date) => setPaymentForm((f) => ({ ...f, payment_date }))}
-                      className={FIELD}
-                      required
-                    />
-                  </Field>
-                  <Field label="Encaissement">
-                    <select
-                      value={paymentForm.bank_account_id}
-                      onChange={(e) => setPaymentForm((f) => ({ ...f, bank_account_id: e.target.value }))}
-                      className={FIELD}
-                    >
-                      <option value="">Caisse</option>
-                      {bankAccounts.map((a) => (
-                        <option key={a.id} value={a.id}>{a.label}</option>
-                      ))}
-                    </select>
-                  </Field>
-                </div>
+              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+                <Field label="Service">
+                  <select
+                    value={paymentForm.service_id}
+                    onChange={(e) => setPaymentForm((f) => ({ ...f, service_id: e.target.value }))}
+                    className={FIELD}
+                    required
+                  >
+                    <option value="">Sélectionner</option>
+                    {feeServices.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Montant">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={paymentForm.amount_paid}
+                    onChange={(e) => setPaymentForm((f) => ({ ...f, amount_paid: e.target.value.replace(",", ".") }))}
+                    placeholder="0.00"
+                    className={FIELD}
+                    required
+                  />
+                </Field>
+                <Field label="Date">
+                  <DateInputJJMMAAAA
+                    value={paymentForm.payment_date}
+                    onChange={(payment_date) => setPaymentForm((f) => ({ ...f, payment_date }))}
+                    className={FIELD}
+                    required
+                  />
+                </Field>
+                <Field label="Encaissement">
+                  <select
+                    value={paymentForm.bank_account_id}
+                    onChange={(e) => setPaymentForm((f) => ({ ...f, bank_account_id: e.target.value }))}
+                    className={FIELD}
+                  >
+                    <option value="">Caisse</option>
+                    {bankAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>{a.label}</option>
+                    ))}
+                  </select>
+                </Field>
               </div>
-              <div className="flex justify-end border-t border-slate-100 pt-4">
-                <button type="submit" disabled={savingPayment} className="app-btn-primary disabled:opacity-60">
-                  {savingPayment ? "Enregistrement..." : "Enregistrer"}
+              <div className="flex justify-end">
+                <button type="submit" disabled={savingPayment || !paymentForm.student_id} className="app-btn-primary disabled:opacity-60">
+                  {savingPayment ? "Enregistrement..." : "Enregistrer le paiement"}
                 </button>
               </div>
             </form>
@@ -685,44 +752,46 @@ export function DashboardEconomatPage() {
 
           <Card>
             <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <h3 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
-                  Historique
-                </h3>
-                <Count n={transactions.length} extra={txHasMore} />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <select
-                  value={filterYear}
-                  onChange={(e) => setFilterYear(e.target.value)}
-                  className="class-input bg-white"
-                >
-                  <option value="">Toutes</option>
-                  {academicYears.map((y) => (
-                    <option key={y.id} value={y.name}>{y.name}</option>
-                  ))}
-                </select>
-                <select
-                  value={filterClass}
-                  onChange={(e) => setFilterClass(e.target.value)}
-                  className="class-input bg-white"
-                >
-                  <option value="">Toutes</option>
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-lg font-semibold text-slate-900">Transactions</h3>
+                  <Count n={transactions.length} extra={txHasMore} />
+                </div>
+                <p className="mt-1 text-sm text-slate-500">
+                  {txHasMore ? "La suite se charge en descendant dans la liste." : "Fin de la liste."}
+                </p>
               </div>
             </div>
-            <div
-              className={TABLE_WRAP}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                if (el.scrollTop + el.clientHeight >= el.scrollHeight - 72) {
-                  void loadTransactions("more");
-                }
-              }}
-            >
+            <div className="mb-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_11rem_11rem]">
+              <input
+                type="search"
+                value={txSearchInput}
+                onChange={(e) => setTxSearchInput(e.target.value)}
+                placeholder="Nom de l’élève ou classe"
+                className={FIELD}
+              />
+              <select
+                value={filterYear}
+                onChange={(e) => setFilterYear(e.target.value)}
+                className="class-input bg-white"
+              >
+                <option value="">Toutes les années</option>
+                {academicYears.map((y) => (
+                  <option key={y.id} value={y.name}>{y.name}</option>
+                ))}
+              </select>
+              <select
+                value={filterClass}
+                onChange={(e) => setFilterClass(e.target.value)}
+                className="class-input bg-white"
+              >
+                <option value="">Toutes les classes</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+            <div ref={txScrollRef} className={TABLE_WRAP}>
               <table className="w-full text-left text-sm">
                 <thead className="sticky top-0 bg-slate-50">
                   <tr className="border-b border-slate-200">
@@ -784,22 +853,11 @@ export function DashboardEconomatPage() {
                     ))
                   )}
                   {txLoadingMore ? (
-                    <tr><td colSpan={6} className="px-4 py-3 text-center text-slate-500">Chargement...</td></tr>
-                  ) : txHasMore ? (
-                    <tr>
-                      <td colSpan={6} className="px-4 py-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => void loadTransactions("more")}
-                          className="text-sm font-medium text-[var(--school-accent-1)] hover:underline"
-                        >
-                          Plus
-                        </button>
-                      </td>
-                    </tr>
+                    <tr><td colSpan={6} className="px-4 py-3 text-center text-slate-500">Chargement de la suite...</td></tr>
                   ) : null}
                 </tbody>
               </table>
+              <div ref={txSentinelRef} className="h-1" />
             </div>
           </Card>
         </div>

@@ -111,6 +111,16 @@ function WorkStack() {
         component={ClassRosterScreen}
         options={{ title: 'Listes des classes' }}
       />
+      <WorkStackNav.Screen
+        name="StudentFiche"
+        component={StudentFicheScreen as never}
+        options={{ title: 'Fiche élève' }}
+      />
+      <WorkStackNav.Screen
+        name="Enrollment"
+        component={EnrollmentScreen as never}
+        options={{ title: 'Inscription' }}
+      />
     </WorkStackNav.Navigator>
   );
 }

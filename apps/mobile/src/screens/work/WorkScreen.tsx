@@ -73,7 +73,7 @@ const SUPERVISOR_OPS: {
   {
     id: 'listes',
     label: 'Listes des classes',
-    hint: 'Présents par salle, déplacer ou retirer un élève',
+    hint: 'Présents, sans salle, inscrire au nom',
     icon: 'people-outline',
   },
   {
@@ -181,7 +181,7 @@ export function WorkScreen({ navigation }: Props) {
       {
         id: 'roster',
         label: 'Listes des classes',
-        hint: 'Présents par salle, déplacer ou retirer un élève',
+        hint: 'Présents, sans salle, inscrire au nom',
         icon: 'people-outline',
       },
     ];

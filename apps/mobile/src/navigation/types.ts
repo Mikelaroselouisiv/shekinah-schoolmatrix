@@ -48,6 +48,8 @@ export type WorkStackParamList = {
   AcademicStats: undefined;
   FormationClasse: undefined;
   ClassRoster: undefined;
+  StudentFiche: { studentId: string; studentName?: string };
+  Enrollment: { studentId?: string } | undefined;
 };
 
 export type FinanceFocus = 'paiements' | 'depenses' | 'moniteur';

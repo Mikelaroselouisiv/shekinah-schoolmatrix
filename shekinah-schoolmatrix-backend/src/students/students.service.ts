@@ -178,6 +178,11 @@ export class StudentsService {
     if (!params.class_id?.trim()) {
       throw new BadRequestException('La classe est obligatoire.');
     }
+    const firstName = (params.first_name || '').trim();
+    const lastName = (params.last_name || '').trim();
+    if (!firstName || !lastName) {
+      throw new BadRequestException('Le prénom et le nom sont obligatoires.');
+    }
     const nisu = await this.nisuForClass(params.class_id, params.order_number);
     // Salle optionnelle à la création (import PDF / inscription progressive → Fiche élève).
     const room = params.room_id?.trim()
@@ -187,8 +192,8 @@ export class StudentsService {
     const student = this.studentRepo.create({
       order_number: nisu,
       management_code,
-      first_name: params.first_name.trim(),
-      last_name: params.last_name.trim(),
+      first_name: firstName,
+      last_name: lastName,
       email: params.email?.trim(),
       phone: params.phone?.trim(),
       address: params.address?.trim(),
@@ -322,8 +327,16 @@ export class StudentsService {
     if (!student.management_code?.trim()) {
       student.management_code = await this.allocateManagementCode();
     }
-    if (params.first_name !== undefined) student.first_name = params.first_name.trim();
-    if (params.last_name !== undefined) student.last_name = params.last_name.trim();
+    if (params.first_name !== undefined) {
+      const firstName = params.first_name.trim();
+      if (!firstName) throw new BadRequestException('Le prénom est obligatoire.');
+      student.first_name = firstName;
+    }
+    if (params.last_name !== undefined) {
+      const lastName = params.last_name.trim();
+      if (!lastName) throw new BadRequestException('Le nom est obligatoire.');
+      student.last_name = lastName;
+    }
     if (params.class_id !== undefined) student.class = { id: params.class_id } as Class;
 
     const classId = params.class_id ?? student.class?.id;

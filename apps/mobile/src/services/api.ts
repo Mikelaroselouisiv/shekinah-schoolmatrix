@@ -1578,6 +1578,7 @@ export async function getPaymentTransactions(params?: {
   academic_year?: string;
   class_id?: string;
   student_id?: string;
+  q?: string;
   limit?: number;
   offset?: number;
 }): Promise<{ transactions: PaymentTransaction[]; has_more: boolean }> {
@@ -1586,6 +1587,7 @@ export async function getPaymentTransactions(params?: {
       academic_year: params?.academic_year,
       class_id: params?.class_id,
       student_id: params?.student_id,
+      q: params?.q,
       limit: params?.limit ?? 40,
       offset: params?.offset ?? 0,
     },

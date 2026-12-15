@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -695,6 +695,13 @@ function SelectChip({
   );
 }
 
+function decimalDraft(raw: string): string {
+  const cleaned = raw.replace(',', '.').replace(/[^0-9.]/g, '');
+  const dot = cleaned.indexOf('.');
+  if (dot < 0) return cleaned;
+  return `${cleaned.slice(0, dot + 1)}${cleaned.slice(dot + 1).replace(/\./g, '').slice(0, 2)}`;
+}
+
 function StandardRow({
   row,
   editable,
@@ -707,6 +714,12 @@ function StandardRow({
   onChange: (row: GradeFormRow) => void;
 }) {
   const filled = row.grade_value != null;
+  const [text, setText] = useState(row.grade_value == null ? '' : String(row.grade_value));
+  const focused = useRef(false);
+  useEffect(() => {
+    if (focused.current) return;
+    setText(row.grade_value == null ? '' : String(row.grade_value));
+  }, [row.grade_value]);
   return (
     <View style={styles.card}>
       <View style={styles.cardHead}>
@@ -723,14 +736,36 @@ function StandardRow({
           <TextInput
             editable={editable}
             keyboardType="decimal-pad"
-            value={row.grade_value == null ? '' : String(row.grade_value)}
-            onChangeText={(t) => {
-              const cleaned = t.replace(',', '.');
-              const num = cleaned.trim() === '' ? null : Number(cleaned);
-              onChange({
-                ...row,
-                grade_value: num != null && !Number.isNaN(num) ? num : null,
-              });
+            value={text}
+            onFocus={() => {
+              focused.current = true;
+            }}
+            onBlur={() => {
+              focused.current = false;
+              if (text === '' || text === '.') {
+                onChange({ ...row, grade_value: null });
+                setText('');
+                return;
+              }
+              const n = Number(text.endsWith('.') ? text.slice(0, -1) : text);
+              if (Number.isNaN(n)) {
+                onChange({ ...row, grade_value: null });
+                setText('');
+                return;
+              }
+              onChange({ ...row, grade_value: n });
+              setText(String(n));
+            }}
+            onChangeText={(raw) => {
+              const next = decimalDraft(raw);
+              setText(next);
+              if (next === '' || next === '.') {
+                onChange({ ...row, grade_value: null });
+                return;
+              }
+              if (next.endsWith('.')) return;
+              const num = Number(next);
+              if (!Number.isNaN(num)) onChange({ ...row, grade_value: num });
             }}
             placeholder="—"
             placeholderTextColor={colors.textMuted}

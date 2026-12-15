@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from "react";
+﻿import { useState, useEffect, useRef } from "react";
 import { API_BASE, fetchWithAuth } from "@/services/api";
 import { useSchoolProfile } from "@/context/SchoolProfileContext";
 import { useGradeEntryDraft, type GradeDraftScope } from "@/lib/gradeDraft";
@@ -17,6 +17,69 @@ import {
   preschoolLevelLabel,
 } from "@/lib/preschoolScale";
 import { periodScopeFromLevel } from "@/lib/educationLevels";
+
+function decimalDraft(raw: string): string {
+  const cleaned = raw.replace(",", ".").replace(/[^0-9.]/g, "");
+  const dot = cleaned.indexOf(".");
+  if (dot < 0) return cleaned;
+  return `${cleaned.slice(0, dot + 1)}${cleaned.slice(dot + 1).replace(/\./g, "").slice(0, 2)}`;
+}
+
+function GradePointsInput({
+  value,
+  disabled,
+  onValue,
+}: {
+  value: number | null | undefined;
+  disabled?: boolean;
+  onValue: (next: number | null) => void;
+}) {
+  const [text, setText] = useState(value == null ? "" : String(value));
+  const focused = useRef(false);
+  useEffect(() => {
+    if (focused.current) return;
+    setText(value == null ? "" : String(value));
+  }, [value]);
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      value={text}
+      disabled={disabled}
+      onFocus={() => {
+        focused.current = true;
+      }}
+      onBlur={() => {
+        focused.current = false;
+        if (text === "" || text === ".") {
+          onValue(null);
+          setText("");
+          return;
+        }
+        const n = Number(text.endsWith(".") ? text.slice(0, -1) : text);
+        if (Number.isNaN(n)) {
+          onValue(null);
+          setText("");
+          return;
+        }
+        onValue(n);
+        setText(String(n));
+      }}
+      onChange={(e) => {
+        const next = decimalDraft(e.target.value);
+        setText(next);
+        if (next === "" || next === ".") {
+          onValue(null);
+          return;
+        }
+        if (next.endsWith(".")) return;
+        const n = Number(next);
+        if (!Number.isNaN(n)) onValue(n);
+      }}
+      className="w-full border border-[var(--app-border)] rounded px-2 py-1.5 text-sm disabled:bg-slate-50 disabled:cursor-not-allowed"
+    />
+  );
+}
 
 type AcademicYear = { id: string; name: string };
 type ClassItem = { id: string; name: string; description?: string | null; level?: string | null; is_preschool: boolean };
@@ -960,17 +1023,16 @@ export function DashboardGradesPage() {
                             <td className="px-4 py-3 font-medium text-slate-900">{r.student_name}</td>
                             <td className="px-4 py-2">
                               <div className="flex items-center gap-1.5">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  value={r.grade_value ?? ""}
-                                  onChange={(e) => {
-                                    const v = e.target.value;
-                                    setRows((prev) => prev.map((row) => row.student_id === r.student_id ? { ...row, grade_value: v === "" ? null : parseFloat(v) } : row));
-                                  }}
-                                  className="w-full border border-[var(--app-border)] rounded px-2 py-1.5 text-sm disabled:bg-slate-50 disabled:cursor-not-allowed"
+                                <GradePointsInput
+                                  value={r.grade_value}
                                   disabled={!canEditGrades || bareme == null}
+                                  onValue={(grade_value) =>
+                                    setRows((prev) =>
+                                      prev.map((row) =>
+                                        row.student_id === r.student_id ? { ...row, grade_value } : row,
+                                      ),
+                                    )
+                                  }
                                 />
                                 <span className="text-slate-500 text-sm whitespace-nowrap">/ {bareme ?? "—"}</span>
                               </div>

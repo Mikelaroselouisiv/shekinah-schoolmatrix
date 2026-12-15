@@ -174,6 +174,7 @@ export class EconomatController {
     @Query('student_id') studentId?: string,
     @Query('academic_year') academicYear?: string,
     @Query('class_id') classId?: string,
+    @Query('q') q?: string,
     @Query('limit') limitRaw?: string,
     @Query('offset') offsetRaw?: string,
   ) {
@@ -183,6 +184,7 @@ export class EconomatController {
       student_id: studentId,
       academic_year: academicYear,
       class_id: classId,
+      q,
       limit,
       offset,
     });

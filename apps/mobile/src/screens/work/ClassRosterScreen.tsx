@@ -3,7 +3,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import { Ionicons } from '@expo/vector-icons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { FormModal } from '../../components/FormModal';
-import { Button, EmptyState, ErrorBanner, LoadingBlock, Screen } from '../../components/ui';
+import { Button, EmptyState, ErrorBanner, LoadingBlock, Screen, TextField } from '../../components/ui';
 import { AccessDenied } from '../../lib/access';
 import { useAuth } from '../../context/AuthContext';
 import { shiftYYYYMMDD, studentDisplayName, toYYYYMMDD } from '../../lib/format';
@@ -11,6 +11,7 @@ import { useLatestRequest } from '../../lib/latestRequest';
 import { canManageRosters } from '../../lib/permissions';
 import {
   archiveStudent,
+  createStudent,
   getAttendance,
   getClasses,
   getRooms,
@@ -58,7 +59,14 @@ function formatDayLong(iso: string): string {
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
-export function ClassRosterScreen({}: Props) {
+function byName(a: Row, b: Row): number {
+  return (
+    a.last_name.localeCompare(b.last_name, 'fr') ||
+    a.first_name.localeCompare(b.first_name, 'fr')
+  );
+}
+
+export function ClassRosterScreen({ navigation }: Props) {
   const { roleName, rolePermissions } = useAuth();
   const allowed = canManageRosters(roleName, rolePermissions);
   const latest = useLatestRequest();
@@ -69,6 +77,7 @@ export function ClassRosterScreen({}: Props) {
   const [roomId, setRoomId] = useState('');
   const [date, setDate] = useState(today);
   const [rows, setRows] = useState<Row[]>([]);
+  const [unassigned, setUnassigned] = useState<Row[]>([]);
   const [onlyPresent, setOnlyPresent] = useState(false);
   const [boot, setBoot] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -76,6 +85,11 @@ export function ClassRosterScreen({}: Props) {
   const [selected, setSelected] = useState<Row | null>(null);
   const [targetClassId, setTargetClassId] = useState('');
   const [saving, setSaving] = useState(false);
+  const [spellFirst, setSpellFirst] = useState('');
+  const [spellLast, setSpellLast] = useState('');
+  const [enrollOpen, setEnrollOpen] = useState(false);
+  const [enrollFirst, setEnrollFirst] = useState('');
+  const [enrollLast, setEnrollLast] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -115,46 +129,36 @@ export function ClassRosterScreen({}: Props) {
   const load = useCallback(async () => {
     if (!classId) {
       setRows([]);
+      setUnassigned([]);
       return;
     }
     if (roomId && !classRooms.some((room) => room.id === roomId)) {
       latest();
       return;
     }
-    if (!roomId) {
-      setRows([]);
-      return;
-    }
     const still = latest();
     const requestedClass = classId;
+    const requestedRoom = roomId;
     setLoading(true);
     try {
       const [students, sheet] = await Promise.all([
-        getStudents({ room_id: roomId }),
+        getStudents({ class_id: requestedClass }),
         getAttendance(requestedClass, date).catch(() => null),
       ]);
       if (!still()) return;
       const statusById = new Map(
         (sheet?.students || []).map((student) => [student.id, student.status]),
       );
-      setRows(
-        students
-          .filter(
-            (student) =>
-              student.active !== false &&
-              (!student.class_id || student.class_id === requestedClass),
-          )
-          .map((student) => {
-            const raw = statusById.get(student.id);
-            const status = (raw || 'UNSET') as AttendanceStatus | 'UNSET';
-            return { ...student, status };
-          })
-          .sort(
-            (a, b) =>
-              a.last_name.localeCompare(b.last_name, 'fr') ||
-              a.first_name.localeCompare(b.first_name, 'fr'),
-          ),
-      );
+      const mapped = students
+        .filter((student) => student.active !== false)
+        .map((student) => {
+          const raw = statusById.get(student.id);
+          const status = (raw || 'UNSET') as AttendanceStatus | 'UNSET';
+          return { ...student, status };
+        })
+        .sort(byName);
+      setUnassigned(mapped.filter((student) => !student.room_id));
+      setRows(requestedRoom ? mapped.filter((student) => student.room_id === requestedRoom) : []);
       setError('');
     } catch (err) {
       if (!still()) return;
@@ -168,11 +172,21 @@ export function ClassRosterScreen({}: Props) {
     void load();
   }, [load]);
 
-  const visible = onlyPresent ? rows.filter((row) => row.status === 'PRESENT') : rows;
-  const presentCount = rows.filter((row) => row.status === 'PRESENT').length;
+  const listed = roomId ? rows : unassigned;
+  const visible = onlyPresent ? listed.filter((row) => row.status === 'PRESENT') : listed;
+  const presentCount = listed.filter((row) => row.status === 'PRESENT').length;
+  const waiting = roomId ? unassigned : [];
+  const currentRoomName = classRooms.find((room) => room.id === roomId)?.name || '';
   const targetRooms = rooms
     .filter((room) => room.class_id === targetClassId)
     .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+
+  function openStudent(row: Row) {
+    setTargetClassId('');
+    setSpellFirst(row.first_name);
+    setSpellLast(row.last_name);
+    setSelected(row);
+  }
 
   async function moveRoom(student: Row, nextRoomId: string) {
     setSaving(true);
@@ -203,6 +217,54 @@ export function ClassRosterScreen({}: Props) {
     }
   }
 
+  async function saveSpelling() {
+    if (!selected) return;
+    const first = spellFirst.trim();
+    const last = spellLast.trim();
+    if (!first || !last) {
+      setError('Prénom et nom obligatoires.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      await updateStudent(selected.id, { first_name: first, last_name: last });
+      setSelected(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Correction impossible');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function enroll() {
+    const first = enrollFirst.trim();
+    const last = enrollLast.trim();
+    if (!classId || !first || !last) {
+      setError('Prénom et nom obligatoires.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      await createStudent({
+        first_name: first,
+        last_name: last,
+        class_id: classId,
+        room_id: roomId || null,
+      });
+      setEnrollOpen(false);
+      setEnrollFirst('');
+      setEnrollLast('');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Inscription impossible');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function archive(student: Row) {
     Alert.alert(
       'Anciens élèves',
@@ -228,6 +290,22 @@ export function ClassRosterScreen({}: Props) {
           },
         },
       ],
+    );
+  }
+
+  function renderStudent(row: Row) {
+    const meta = statusMeta(row.status);
+    return (
+      <Pressable key={row.id} style={styles.card} onPress={() => openStudent(row)}>
+        <View style={[styles.bar, { backgroundColor: meta.ink }]} />
+        <View style={styles.cardBody}>
+          <Text style={styles.name}>{studentDisplayName(row)}</Text>
+          <View style={[styles.badge, { backgroundColor: meta.wash }]}>
+            <Text style={[styles.badgeText, { color: meta.ink }]}>{meta.label}</Text>
+          </View>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={colors.inkSoft} />
+      </Pressable>
     );
   }
 
@@ -279,6 +357,19 @@ export function ClassRosterScreen({}: Props) {
           <Text style={styles.className}>Aucune salle dans cette classe</Text>
         ) : null}
 
+        {classId ? (
+          <Button
+            title={roomId ? 'Inscrire dans cette salle' : 'Inscrire dans cette classe'}
+            icon="person-add-outline"
+            onPress={() => {
+              setError('');
+              setEnrollFirst('');
+              setEnrollLast('');
+              setEnrollOpen(true);
+            }}
+          />
+        ) : null}
+
         <View style={styles.dateCard}>
           <Pressable
             onPress={() => setDate((current) => shiftYYYYMMDD(current, -1))}
@@ -290,8 +381,8 @@ export function ClassRosterScreen({}: Props) {
           <View style={styles.dateCopy}>
             <Text style={styles.dateTitle}>{formatDayLong(date)}</Text>
             <Text style={styles.dateState}>
-              {presentCount} présent{presentCount > 1 ? 's' : ''} · {rows.length} élève
-              {rows.length > 1 ? 's' : ''}
+              {presentCount} présent{presentCount > 1 ? 's' : ''} · {listed.length} élève
+              {listed.length > 1 ? 's' : ''}
             </Text>
           </View>
           <Pressable
@@ -327,46 +418,110 @@ export function ClassRosterScreen({}: Props) {
 
         {loading ? (
           <LoadingBlock />
-        ) : visible.length === 0 ? (
-          <EmptyState title={onlyPresent ? 'Aucun élève présent' : 'Aucun élève dans cette salle'} />
         ) : (
-          visible.map((row) => {
-            const meta = statusMeta(row.status);
-            return (
-              <Pressable key={row.id} style={styles.card} onPress={() => {
-                setTargetClassId('');
-                setSelected(row);
-              }}>
-                <View style={[styles.bar, { backgroundColor: meta.ink }]} />
-                <View style={styles.cardBody}>
-                  <Text style={styles.name}>{studentDisplayName(row)}</Text>
-                  <View style={[styles.badge, { backgroundColor: meta.wash }]}>
-                    <Text style={[styles.badgeText, { color: meta.ink }]}>{meta.label}</Text>
-                  </View>
-                </View>
-                <Ionicons name="chevron-forward" size={18} color={colors.inkSoft} />
-              </Pressable>
-            );
-          })
+          <>
+            {waiting.length > 0 ? (
+              <View style={styles.block}>
+                <Text style={styles.section}>
+                  Sans salle · {waiting.length} à placer
+                </Text>
+                {waiting.map(renderStudent)}
+              </View>
+            ) : null}
+            {visible.length === 0 ? (
+              <EmptyState
+                title={
+                  onlyPresent
+                    ? 'Aucun élève présent'
+                    : roomId
+                      ? 'Aucun élève dans cette salle'
+                      : 'Aucun élève dans cette classe'
+                }
+              />
+            ) : (
+              <View style={styles.block}>
+                {roomId && waiting.length > 0 ? (
+                  <Text style={styles.section}>{currentRoomName || 'Cette salle'}</Text>
+                ) : null}
+                {visible.map(renderStudent)}
+              </View>
+            )}
+          </>
         )}
       </ScrollView>
+
+      <FormModal visible={enrollOpen} onRequestClose={() => setEnrollOpen(false)}>
+        <Text style={styles.sheetTitle}>Inscrire un élève</Text>
+        <Text style={styles.sheetMeta}>
+          {classes.find((item) => item.id === classId)?.name || 'Classe'}
+          {currentRoomName ? ` · ${currentRoomName}` : ''}
+          {' · prénom et nom seulement. Le dossier se complète dans la fiche.'}
+        </Text>
+        {error ? <ErrorBanner message={error} /> : null}
+        <TextField
+          label="Prénom"
+          value={enrollFirst}
+          onChangeText={setEnrollFirst}
+          autoCapitalize="words"
+          autoCorrect={false}
+        />
+        <TextField
+          label="Nom"
+          value={enrollLast}
+          onChangeText={setEnrollLast}
+          autoCapitalize="words"
+          autoCorrect={false}
+        />
+        <View style={{ marginTop: 16, gap: 8, marginBottom: 24 }}>
+          <Button
+            title={saving ? '…' : 'Inscrire'}
+            disabled={saving}
+            onPress={() => void enroll()}
+          />
+          <Button title="Fermer" variant="ghost" onPress={() => setEnrollOpen(false)} />
+        </View>
+      </FormModal>
 
       <FormModal visible={!!selected} onRequestClose={() => setSelected(null)}>
         {selected ? (
           <>
             <Text style={styles.sheetTitle}>{studentDisplayName(selected)}</Text>
-            <Text style={styles.sheetMeta}>{statusMeta(selected.status).label}</Text>
+            <Text style={styles.sheetMeta}>
+              {selected.room_id ? statusMeta(selected.status).label : 'Sans salle'}
+            </Text>
+            {error ? <ErrorBanner message={error} /> : null}
+            <Text style={styles.section}>Orthographe</Text>
+            <TextField
+              label="Prénom"
+              value={spellFirst}
+              onChangeText={setSpellFirst}
+              autoCapitalize="words"
+              autoCorrect={false}
+            />
+            <TextField
+              label="Nom"
+              value={spellLast}
+              onChangeText={setSpellLast}
+              autoCapitalize="words"
+              autoCorrect={false}
+            />
+            <Button
+              title={saving ? '…' : 'Enregistrer le nom'}
+              variant="ghost"
+              disabled={saving}
+              onPress={() => void saveSpelling()}
+            />
             <Text style={styles.section}>Salle de cette classe</Text>
             {classRooms.map((room) => (
               <Pressable
                 key={room.id}
-                disabled={saving || room.id === roomId}
+                disabled={saving || room.id === selected.room_id}
                 onPress={() => void moveRoom(selected, room.id)}
-                style={[styles.choice, room.id === roomId && styles.choiceOn]}
+                style={[styles.choice, room.id === selected.room_id && styles.choiceOn]}
               >
                 <Text style={styles.choiceText}>
                   {room.name}
-                  {room.id === roomId ? ' · actuelle' : ''}
+                  {room.id === selected.room_id ? ' · actuelle' : ''}
                 </Text>
               </Pressable>
             ))}
@@ -410,6 +565,17 @@ export function ClassRosterScreen({}: Props) {
             ) : null}
             <View style={{ marginTop: 16, gap: 8, marginBottom: 24 }}>
               <Button
+                title="Compléter la fiche"
+                icon="document-text-outline"
+                variant="ghost"
+                onPress={() => {
+                  const studentId = selected.id;
+                  const studentName = studentDisplayName(selected);
+                  setSelected(null);
+                  navigation.navigate('StudentFiche', { studentId, studentName });
+                }}
+              />
+              <Button
                 title="Retirer · anciens élèves"
                 icon="archive-outline"
                 variant="danger"
@@ -427,6 +593,7 @@ export function ClassRosterScreen({}: Props) {
 
 const styles = StyleSheet.create({
   pad: { paddingBottom: 36, gap: 12 },
+  block: { gap: 12 },
   chips: { flexDirection: 'row', gap: 8 },
   chip: {
     paddingHorizontal: 14,

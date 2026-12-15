@@ -212,41 +212,71 @@ export class EconomatService {
     student_id?: string;
     academic_year?: string;
     class_id?: string;
+    q?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ items: any[]; total: number }> {
     const qb = this.transactionRepo
       .createQueryBuilder('t')
-      .leftJoinAndSelect('t.student', 'student')
-      .leftJoinAndSelect('t.class', 'class')
-      .leftJoinAndSelect('t.service', 'service')
-      .orderBy('t.payment_date', 'DESC')
-      .addOrderBy('t.created_at', 'DESC');
+      .leftJoin('t.student', 'student')
+      .leftJoin('t.class', 'class');
     if (filters.student_id) qb.andWhere('t.student_id = :sid', { sid: filters.student_id });
     if (filters.academic_year) qb.andWhere('t.academic_year = :y', { y: filters.academic_year });
     if (filters.class_id) qb.andWhere('t.class_id = :c', { c: filters.class_id });
-    const paginate = filters.limit != null;
-    if (paginate) {
-      qb.skip(Math.max(filters.offset ?? 0, 0)).take(Math.min(Math.max(filters.limit ?? 40, 1), 100));
+    const q = filters.q?.trim().replace(/[%_]/g, '');
+    if (q) {
+      qb.andWhere(
+        `(student.first_name ILIKE :q OR student.last_name ILIKE :q OR CONCAT(student.first_name, ' ', student.last_name) ILIKE :q OR class.name ILIKE :q)`,
+        { q: `%${q}%` },
+      );
     }
-    const [list, total] = paginate ? await qb.getManyAndCount() : [await qb.getMany(), 0];
-    const items = list.map((t) => ({
-      id: t.id,
-      student_id: t.student?.id,
-      student_name: t.student ? `${t.student.first_name} ${t.student.last_name}` : null,
-      class_id: t.class?.id,
-      class_name: t.class?.name,
-      academic_year: t.academic_year,
-      service_id: t.service?.id,
-      service_name: t.service?.name,
-      amount_due: Number(t.amount_due),
-      amount_paid: Number(t.amount_paid),
-      payment_date: t.payment_date,
-      bank_account_id: t.bank_account_id ?? null,
-      cancelled_at: t.cancelled_at ?? null,
-      created_at: t.created_at,
-    }));
-    return { items, total: paginate ? total : items.length };
+    const total = await qb.clone().getCount();
+    const paginate = filters.limit != null;
+    const idQb = qb
+      .clone()
+      .select('t.id', 'id')
+      .orderBy('t.payment_date', 'DESC')
+      .addOrderBy('t.created_at', 'DESC')
+      .addOrderBy('t.id', 'DESC');
+    if (paginate) {
+      idQb
+        .offset(Math.max(filters.offset ?? 0, 0))
+        .limit(Math.min(Math.max(filters.limit ?? 40, 1), 100));
+    }
+    const idRows = await idQb.getRawMany<{ id?: string; t_id?: string }>();
+    const ids = idRows.map((row) => String(row.id ?? row.t_id ?? '')).filter(Boolean);
+    if (!ids.length) return { items: [], total };
+    const list = await this.transactionRepo
+      .createQueryBuilder('t')
+      .leftJoinAndSelect('t.student', 'student')
+      .leftJoinAndSelect('t.class', 'class')
+      .leftJoinAndSelect('t.service', 'service')
+      .where('t.id IN (:...ids)', { ids })
+      .getMany();
+    const order = new Map(ids.map((id, index) => [id, index]));
+    list.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    const items = list.map((t) => {
+      const first = t.student?.first_name?.trim();
+      const last = t.student?.last_name?.trim();
+      const studentName = [first, last].filter(Boolean).join(' ') || null;
+      return {
+        id: t.id,
+        student_id: t.student?.id,
+        student_name: studentName,
+        class_id: t.class?.id,
+        class_name: t.class?.name ?? null,
+        academic_year: t.academic_year,
+        service_id: t.service?.id,
+        service_name: t.service?.name ?? null,
+        amount_due: Number(t.amount_due),
+        amount_paid: Number(t.amount_paid),
+        payment_date: t.payment_date,
+        bank_account_id: t.bank_account_id ?? null,
+        cancelled_at: t.cancelled_at ?? null,
+        created_at: t.created_at,
+      };
+    });
+    return { items, total };
   }
 
   async getStudentPaymentStatus(
