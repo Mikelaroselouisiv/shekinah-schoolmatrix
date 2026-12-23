@@ -1,4 +1,5 @@
 import { jsPDF } from "jspdf";
+import { preschoolBlocks, type PreschoolNavSubject } from "@/lib/preschoolNav";
 
 export type BulletinSchool = {
   name?: string | null;
@@ -18,7 +19,12 @@ export type SheetStudent = {
 };
 
 export type SheetPeriod = { id: string; name: string };
-export type SheetSubject = { id: string; name: string };
+export type SheetSubject = {
+  id: string;
+  name: string;
+  section?: string | null;
+  preschool_group?: string | null;
+};
 
 type GradeCell = {
   period_id: string;
@@ -58,16 +64,33 @@ export type SchoolSheet = {
   moyenneClasse: number | null;
 };
 
+export type PreschoolRow = {
+  kind: "block" | "group" | "item" | "skill";
+  name: string;
+  marks: string[];
+};
+
 export type PreschoolSheet = {
   identity: Identity;
   periodLabels: string[];
-  subjects: { name: string; marks: string[] }[];
+  rows: PreschoolRow[];
   appreciations: { label: string; text: string }[];
 };
 
 type Page =
   | { type: "school"; sheet: SchoolSheet }
   | { type: "preschool"; sheet: PreschoolSheet };
+
+type DrawCtx = {
+  doc: jsPDF;
+  school: BulletinSchool | null;
+  logo: string | null;
+  yearName: string;
+  subtitle: string;
+};
+
+const FONT = 10;
+const HEAD_FONT = 10;
 
 function pdfText(value: string): string {
   return value
@@ -163,7 +186,7 @@ function schoolNumbers(
 }
 
 function groupKey(student: SheetStudent): string {
-  return student.room_id || "__sans_salle__";
+  return student.room_id || student.room_name?.trim() || "__sans_salle__";
 }
 
 export function composeSchoolSheets(args: {
@@ -246,6 +269,33 @@ export function composeSchoolSheets(args: {
     });
 }
 
+function preschoolRows(
+  subjects: SheetSubject[],
+  marksOf: (subjectId: string) => string[],
+): PreschoolRow[] {
+  const nav: PreschoolNavSubject[] = subjects.map((subject) => ({
+    id: subject.id,
+    name: subject.name,
+    section: subject.section,
+    preschool_group: subject.preschool_group,
+  }));
+  const rows: PreschoolRow[] = [];
+  for (const block of preschoolBlocks(nav)) {
+    rows.push({ kind: "block", name: block.section, marks: [] });
+    for (const competency of block.competencies) {
+      if (competency.items.length) {
+        rows.push({ kind: "group", name: competency.label, marks: [] });
+        for (const item of competency.items) {
+          rows.push({ kind: "item", name: item.name, marks: marksOf(item.id) });
+        }
+      } else if (competency.subjectId) {
+        rows.push({ kind: "skill", name: competency.label, marks: marksOf(competency.subjectId) });
+      }
+    }
+  }
+  return rows;
+}
+
 export function composePreschoolSheets(args: {
   className: string;
   students: SheetStudent[];
@@ -273,16 +323,13 @@ export function composePreschoolSheets(args: {
           decision: args.decisionLabel(student.decision),
         },
         periodLabels: labels,
-        subjects: args.subjects.map((subject) => ({
-          name: subject.name,
-          marks: args.periods.map((period) => args.mark(cells[`${subject.id}:${period.id}`])),
+        rows: preschoolRows(args.subjects, (subjectId) =>
+          args.periods.map((period) => args.mark(cells[`${subjectId}:${period.id}`])),
+        ),
+        appreciations: args.periods.map((period, index) => ({
+          label: args.periods.length > 1 ? labels[index] : "",
+          text: byPeriod.get(period.id) || "",
         })),
-        appreciations: args.periods
-          .map((period, index) => ({
-            label: args.periods.length > 1 ? labels[index] : "",
-            text: byPeriod.get(period.id) || "",
-          }))
-          .filter((item) => item.text),
       };
     })
     .sort((a, b) => a.identity.lastName.localeCompare(b.identity.lastName, "fr") || a.identity.firstName.localeCompare(b.identity.firstName, "fr"));
@@ -336,16 +383,11 @@ function fit(doc: jsPDF, text: string, width: number): string {
   return `${cut}...`;
 }
 
-function drawBanner(
-  doc: jsPDF,
-  school: BulletinSchool | null,
-  logo: string | null,
-  yearName: string,
-  subtitle: string,
-): number {
+function drawBanner(ctx: DrawCtx): number {
+  const { doc, school, logo, yearName, subtitle } = ctx;
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 10;
-  let y = 9;
+  let y = 8;
   if (logo) {
     try {
       doc.addImage(logo, "PNG", margin, y, 16, 16);
@@ -356,38 +398,38 @@ function drawBanner(
   const center = pageW / 2;
   doc.setTextColor(20, 20, 20);
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(11);
+  doc.setFontSize(13);
   const name = pdfText((school?.name || "Etablissement").toUpperCase());
   const nameLines = doc.splitTextToSize(name, pageW - 78) as string[];
   doc.text(nameLines, center, y + 5, { align: "center" });
-  let lineY = y + 5 + nameLines.length * 4.3;
+  let lineY = y + 5 + nameLines.length * 5;
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(8);
+  doc.setFontSize(FONT);
   if (school?.address?.trim()) {
     doc.text(pdfText(school.address.trim()), center, lineY, { align: "center" });
-    lineY += 3.6;
+    lineY += 4.4;
   }
   const contact = [school?.phone?.trim(), school?.email?.trim()].filter(Boolean).join("   /   ");
   if (contact) {
     doc.text(pdfText(contact), center, lineY, { align: "center" });
-    lineY += 3.6;
+    lineY += 4.4;
   }
   y = Math.max(y + 18, lineY + 1.2);
   doc.setDrawColor(25, 25, 25);
   doc.setLineWidth(0.45);
   doc.line(margin, y, pageW - margin, y);
-  y += 4.6;
+  y += 5.2;
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(11);
+  doc.setFontSize(13);
   doc.text(pdfText(`BULLETIN SCOLAIRE ${yearName}`.trim()), center, y, { align: "center" });
-  y += 1.6;
+  y += 1.8;
   doc.line(margin, y, pageW - margin, y);
-  y += 4;
+  y += 4.6;
   if (subtitle) {
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
+    doc.setFontSize(FONT);
     doc.text(pdfText(subtitle), center, y, { align: "center" });
-    y += 4;
+    y += 4.6;
   }
   return y + 1;
 }
@@ -399,7 +441,7 @@ function paintCell(
   w: number,
   h: number,
   text: string,
-  opts?: { bold?: boolean; align?: "left" | "center" | "right"; size?: number; fill?: [number, number, number] },
+  opts?: { bold?: boolean; align?: "left" | "center" | "right"; size?: number; fill?: [number, number, number]; indent?: number },
 ) {
   if (opts?.fill) {
     doc.setFillColor(...opts.fill);
@@ -409,14 +451,16 @@ function paintCell(
   doc.setLineWidth(0.15);
   doc.rect(x, y, w, h);
   if (!text) return;
+  const size = opts?.size ?? FONT;
   doc.setFont("helvetica", opts?.bold ? "bold" : "normal");
-  doc.setFontSize(opts?.size ?? 8);
+  doc.setFontSize(size);
   doc.setTextColor(20, 20, 20);
-  const shown = fit(doc, text, w - 2.2);
-  const baseline = y + h / 2 + 1.15;
+  const pad = 1.4 + (opts?.indent ?? 0);
+  const shown = fit(doc, text, w - pad - 1.2);
+  const baseline = y + h / 2 + size * 0.12;
   if (opts?.align === "center") doc.text(shown, x + w / 2, baseline, { align: "center" });
-  else if (opts?.align === "right") doc.text(shown, x + w - 1.2, baseline, { align: "right" });
-  else doc.text(shown, x + 1.1, baseline);
+  else if (opts?.align === "right") doc.text(shown, x + w - 1.4, baseline, { align: "right" });
+  else doc.text(shown, x + pad, baseline);
 }
 
 function drawIdentity(
@@ -432,19 +476,19 @@ function drawIdentity(
   doc.setDrawColor(35, 35, 35);
   doc.setLineWidth(0.2);
   doc.rect(x, y, w, h);
-  let ty = y + 4.4;
+  let ty = y + 5;
   const label = (text: string) => {
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(7);
+    doc.setFontSize(9);
     doc.setTextColor(20, 20, 20);
     doc.text(pdfText(text), x + 2, ty);
-    ty += 3.2;
+    ty += 3.6;
   };
-  const value = (text: string, size = 9) => {
+  const value = (text: string, size = FONT) => {
     doc.setFont("helvetica", "normal");
     doc.setFontSize(size);
     doc.text(fit(doc, text, w - 4), x + 2, ty);
-    ty += 4.4;
+    ty += 4.8;
   };
   label("Nom");
   value((identity.lastName || "").toUpperCase());
@@ -457,90 +501,130 @@ function drawIdentity(
     value(identity.roomName);
   }
   if (stats) {
-    ty += 2;
+    ty += 1.5;
     label("Moyenne générale");
-    value(stats.generale || "", 10);
+    value(stats.generale || "", 12);
     if (stats.place) {
       doc.setFont("helvetica", "normal");
-      doc.setFontSize(8);
+      doc.setFontSize(FONT);
       doc.text(fit(doc, stats.place, w - 4), x + 2, ty);
-      ty += 4;
+      ty += 4.6;
     }
   }
   if (showDecision) {
-    ty += 1.4;
-    label("Décision de fin d'année");
+    ty += 1.2;
+    label("Décision de fin d'année :");
     if (identity.decision.trim()) {
       value(identity.decision);
     } else {
+      ty += 7;
       doc.setDrawColor(35, 35, 35);
       doc.setLineWidth(0.25);
-      doc.line(x + 2, ty + 0.6, x + w - 2.5, ty + 0.6);
-      ty += 5;
+      doc.line(x + 2, ty, x + w - 2.5, ty);
+      ty += 4;
     }
   }
-  const signY = Math.min(y + h - 7, Math.max(ty + 8, y + h - 16));
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(7);
-  doc.text("Signature de la Direction", x + 2, signY);
+  const signY = Math.min(y + h - 8, Math.max(ty + 10, y + h - 18));
   doc.setDrawColor(35, 35, 35);
   doc.setLineWidth(0.25);
-  doc.line(x + 2, signY + 3.6, x + w - 2.5, signY + 3.6);
+  doc.line(x + 2, signY, x + w - 2.5, signY);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.text("Signature de la Direction", x + 2, signY + 5);
 }
 
 function columnWidths(tableW: number, periodCount: number, withCoef: boolean): { disc: number; coef: number; period: number } {
   const n = Math.max(periodCount, 1);
-  const coef = withCoef ? 16 : 0;
-  let disc = 44;
+  const coef = withCoef ? 18 : 0;
+  let disc = 52;
   let period = (tableW - coef - disc) / n;
-  period = Math.min(28, Math.max(11, period));
+  period = Math.min(32, Math.max(14, period));
   disc = tableW - coef - period * n;
-  if (disc < 36) {
-    disc = 36;
+  if (disc < 40) {
+    disc = 40;
     period = (tableW - coef - disc) / n;
   }
   return { disc, coef, period };
 }
 
-function drawSchoolSheet(doc: jsPDF, top: number, sheet: SchoolSheet, showDecision: boolean) {
+function nextPage(ctx: DrawCtx): number {
+  ctx.doc.addPage();
+  return drawBanner(ctx);
+}
+
+function nextPreschoolPage(doc: jsPDF): number {
+  doc.addPage();
+  const pageW = doc.internal.pageSize.getWidth();
+  const margin = 8;
+  const y = 8;
+  doc.setDrawColor(25, 25, 25);
+  doc.setLineWidth(0.4);
+  doc.line(margin, y, pageW - margin, y);
+  return y + 3.5;
+}
+
+function stampPreschoolPages(doc: jsPDF, firstPage: number, lastPage: number) {
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const total = lastPage - firstPage + 1;
+  for (let page = firstPage; page <= lastPage; page++) {
+    doc.setPage(page);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    doc.setTextColor(20, 20, 20);
+    doc.text(`${page - firstPage + 1} / ${total}`, pageW - 8, pageH - 5, { align: "right" });
+  }
+  doc.setPage(lastPage);
+}
+
+function drawSchoolSheet(ctx: DrawCtx, top: number, sheet: SchoolSheet, showDecision: boolean) {
+  const { doc } = ctx;
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const margin = 8;
-  const rightW = 54;
+  const rightW = 56;
   const tableW = pageW - margin * 2 - rightW;
   const n = Math.max(sheet.periodLabels.length, 1);
   const widths = columnWidths(tableW, n, true);
-  const headH = 7;
-  const footH = 5.4;
+  const headH = 8;
+  const footH = 7.2;
   const barH = 3.2;
-  const maxBody = pageH - 8 - top - headH - barH - 3 * footH;
-  const rowH = Math.min(6, Math.max(3.6, maxBody / Math.max(sheet.subjects.length, 1)));
-  const blanks = sheet.subjects.length >= 24 ? 0 : Math.max(0, Math.floor((maxBody - sheet.subjects.length * rowH) / rowH));
-  const bodyRows = sheet.subjects.length + blanks;
-  const footerTop = top + headH + bodyRows * rowH;
+  const rowH = 7.4;
   const headFill: [number, number, number] = [232, 232, 232];
   const band: [number, number, number] = [30, 70, 130];
+  const bottom = pageH - 8;
 
-  let x = margin;
-  let y = top;
-  paintCell(doc, x, y, widths.disc, 7, "DISCIPLINES", { bold: true, size: 7, fill: headFill });
-  x += widths.disc;
-  paintCell(doc, x, y, widths.coef, headH, "Coefficient", { bold: true, align: "center", size: 6.2, fill: headFill });
-  x += widths.coef;
-  for (const label of sheet.periodLabels) {
-    paintCell(doc, x, y, widths.period, 7, label, { bold: true, align: "center", size: 6.5, fill: headFill });
-    x += widths.period;
-  }
-  y += 7;
+  const drawHead = (y: number) => {
+    let x = margin;
+    paintCell(doc, x, y, widths.disc, headH, "DISCIPLINES", { bold: true, size: HEAD_FONT, fill: headFill });
+    x += widths.disc;
+    paintCell(doc, x, y, widths.coef, headH, "Coefficient", { bold: true, align: "center", size: 9, fill: headFill });
+    x += widths.coef;
+    for (const label of sheet.periodLabels) {
+      paintCell(doc, x, y, widths.period, headH, label, { bold: true, align: "center", size: 9, fill: headFill });
+      x += widths.period;
+    }
+    return y + headH;
+  };
+
+  let y = drawHead(top);
+  const firstTop = top;
+  const firstPage = doc.getNumberOfPages();
+  let firstBottom = y;
 
   const paintSubject = (name: string, coef: string, points: string[]) => {
+    if (y + rowH > bottom - (3 * footH + barH)) {
+      if (doc.getNumberOfPages() === firstPage) firstBottom = y;
+      top = nextPage(ctx);
+      y = drawHead(top);
+    }
     let cx = margin;
-    paintCell(doc, cx, y, widths.disc, rowH, name, { size: rowH < 4.4 ? 6.5 : 7.5 });
+    paintCell(doc, cx, y, widths.disc, rowH, name, { size: FONT });
     cx += widths.disc;
-    paintCell(doc, cx, y, widths.coef, rowH, coef, { align: "right", size: 7.5 });
+    paintCell(doc, cx, y, widths.coef, rowH, coef, { align: "right", size: FONT });
     cx += widths.coef;
     for (let i = 0; i < n; i++) {
-      paintCell(doc, cx, y, widths.period, rowH, points[i] ?? "", { align: "right", size: 7.5 });
+      paintCell(doc, cx, y, widths.period, rowH, points[i] ?? "", { align: "right", size: FONT });
       cx += widths.period;
     }
     y += rowH;
@@ -553,7 +637,12 @@ function drawSchoolSheet(doc: jsPDF, top: number, sheet: SchoolSheet, showDecisi
       subject.points.map((p) => fmtPoints(p)),
     );
   }
-  for (let i = 0; i < blanks; i++) paintSubject("", "", []);
+
+  if (y + barH + 3 * footH > bottom) {
+    if (doc.getNumberOfPages() === firstPage) firstBottom = y;
+    top = nextPage(ctx);
+    y = drawHead(top);
+  }
 
   doc.setFillColor(...band);
   doc.rect(margin, y, tableW, barH, "F");
@@ -561,18 +650,18 @@ function drawSchoolSheet(doc: jsPDF, top: number, sheet: SchoolSheet, showDecisi
 
   const footer = (label: string, coef: string, cells: string[], bold = false) => {
     let cx = margin;
-    paintCell(doc, cx, y, widths.disc, footH, label, { bold, size: 7.5 });
+    paintCell(doc, cx, y, widths.disc, footH, label, { bold, size: FONT });
     cx += widths.disc;
-    paintCell(doc, cx, y, widths.coef, footH, coef, { bold, align: "right", size: 7.5 });
+    paintCell(doc, cx, y, widths.coef, footH, coef, { bold, align: "right", size: FONT });
     cx += widths.coef;
     for (let i = 0; i < n; i++) {
-      paintCell(doc, cx, y, widths.period, footH, cells[i] ?? "", { bold, align: "right", size: 7 });
+      paintCell(doc, cx, y, widths.period, footH, cells[i] ?? "", { bold, align: "right", size: FONT });
       cx += widths.period;
     }
     y += footH;
   };
-  footer("TOTAL", fmtPoints(sheet.coefficientTotal), sheet.pointTotals.map((n) => fmtPoints(n)), true);
-  footer("Moyenne", "/10", sheet.averages.map((n) => fmtAvg(n)));
+  footer("TOTAL", fmtPoints(sheet.coefficientTotal), sheet.pointTotals.map((value) => fmtPoints(value)), true);
+  footer("Moyenne", "/10", sheet.averages.map((value) => fmtAvg(value)));
   footer(
     "Place",
     sheet.effectif ? String(sheet.effectif) : "",
@@ -584,66 +673,225 @@ function drawSchoolSheet(doc: jsPDF, top: number, sheet: SchoolSheet, showDecisi
     sheet.placeGenerale != null && sheet.effectif
       ? `Place ${sheet.placeGenerale} / ${sheet.effectif}`
       : "";
-  drawIdentity(doc, margin + tableW, top, rightW, footerTop - top, sheet.identity, {
+  const endPage = doc.getNumberOfPages();
+  const identityBottom = endPage === firstPage ? y : Math.max(firstBottom, pageH - 8);
+  const identityH = Math.max(36, identityBottom - firstTop);
+  doc.setPage(firstPage);
+  drawIdentity(doc, margin + tableW, firstTop, rightW, identityH, sheet.identity, {
     generale: fmtAvg(sheet.moyenneGenerale),
     place,
   }, showDecision);
+  doc.setPage(endPage);
 }
 
-function drawPreschoolSheet(doc: jsPDF, top: number, sheet: PreschoolSheet, showDecision: boolean) {
+function drawPreschoolIdentity(doc: jsPDF, y: number, identity: Identity, showDecision: boolean): number {
+  const pageW = doc.internal.pageSize.getWidth();
+  const margin = 8;
+  const bits = [
+    `${(identity.lastName || "").toUpperCase()} ${identity.firstName}`.trim(),
+    identity.className,
+    identity.roomName ? `Salle ${identity.roomName}` : "",
+  ].filter(Boolean);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(11);
+  doc.setTextColor(20, 20, 20);
+  doc.text(fit(doc, bits.join("   ·   "), pageW - margin * 2), margin, y);
+  return y + 6;
+}
+
+function preschoolColWidths(colW: number, periodCount: number): { name: number; period: number } {
+  const n = Math.max(periodCount, 1);
+  const period = Math.max(22, Math.min(30, (colW * 0.46) / n));
+  const name = colW - period * n;
+  return { name, period };
+}
+
+function drawPreschoolSheet(ctx: DrawCtx, top: number, sheet: PreschoolSheet, showDecision: boolean) {
+  const { doc } = ctx;
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const margin = 8;
-  const rightW = 54;
-  const tableW = pageW - margin * 2 - rightW;
+  const gap = 5;
+  const colW = (pageW - margin * 2 - gap) / 2;
   const n = Math.max(sheet.periodLabels.length, 1);
-  const widths = columnWidths(tableW, n, false);
-  const notes = sheet.appreciations.filter((item) => item.text.trim());
-  const noteBlock = 12;
-  const maxBody = pageH - 10 - top - noteBlock;
-  const rowH = Math.min(7, Math.max(4.2, (maxBody - 7) / Math.max(sheet.subjects.length, 8)));
-  const blanks = sheet.subjects.length >= 20 ? 0 : Math.max(0, Math.floor((maxBody - 7 - sheet.subjects.length * rowH) / rowH));
-  const tableH = 7 + (sheet.subjects.length + blanks) * rowH;
+  const widths = preschoolColWidths(colW, n);
+  const headH = 7.2;
   const headFill: [number, number, number] = [232, 232, 232];
+  const blockFill: [number, number, number] = [214, 226, 242];
+  const groupFill: [number, number, number] = [242, 242, 242];
+  const bottom = pageH - 12;
+  const firstPage = doc.getNumberOfPages();
 
-  let x = margin;
-  let y = top;
-  paintCell(doc, x, y, widths.disc, 7, "DISCIPLINES", { bold: true, size: 7, fill: headFill });
-  x += widths.disc;
-  for (const label of sheet.periodLabels) {
-    paintCell(doc, x, y, widths.period, 7, label, { bold: true, align: "center", size: 6.5, fill: headFill });
-    x += widths.period;
-  }
-  y += 7;
-  const paintRow = (name: string, marks: string[]) => {
-    let cx = margin;
-    paintCell(doc, cx, y, widths.disc, rowH, name, { size: 7.5 });
-    cx += widths.disc;
-    for (let i = 0; i < n; i++) {
-      paintCell(doc, cx, y, widths.period, rowH, marks[i] ?? "", { align: "center", size: 7 });
+  const nameWidth = (row: PreschoolRow) => {
+    if (row.kind === "block") return colW - 3;
+    const indent = row.kind === "item" ? 5 : row.kind === "group" ? 2 : 0;
+    return widths.name - 3 - indent;
+  };
+  const rowHeight = (row: PreschoolRow) => {
+    doc.setFont("helvetica", row.kind === "item" ? "normal" : "bold");
+    doc.setFontSize(row.kind === "block" ? 12 : FONT);
+    const lines = doc.splitTextToSize(pdfText(row.name), nameWidth(row)) as string[];
+    const lineH = row.kind === "block" ? 5 : 4.3;
+    const base = row.kind === "block" ? 7.8 : 6.5;
+    return Math.max(base, lines.length * lineH + 1.8);
+  };
+
+  let yStart = drawPreschoolIdentity(doc, top, sheet.identity, false);
+
+  const drawColHead = (x: number, y: number) => {
+    paintCell(doc, x, y, widths.name, headH, "Compétences", { bold: true, size: HEAD_FONT, fill: headFill });
+    let cx = x + widths.name;
+    for (const label of sheet.periodLabels) {
+      paintCell(doc, cx, y, widths.period, headH, label, { bold: true, align: "center", size: 9, fill: headFill });
       cx += widths.period;
     }
-    y += rowH;
   };
-  for (const subject of sheet.subjects) paintRow(subject.name, subject.marks);
-  for (let i = 0; i < blanks; i++) paintRow("", []);
 
-  drawIdentity(doc, margin + tableW, top, rightW, tableH, sheet.identity, null, showDecision);
-  let ny = y + 5;
+    const paintWrapped = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      text: string,
+      opts: { bold?: boolean; size: number; indent?: number; fill?: [number, number, number] },
+    ) => {
+      if (opts.fill) {
+        doc.setFillColor(...opts.fill);
+        doc.rect(x, y, w, h, "F");
+      }
+      doc.setDrawColor(35, 35, 35);
+      doc.setLineWidth(0.15);
+      doc.rect(x, y, w, h);
+      doc.setFont("helvetica", opts.bold ? "bold" : "normal");
+      doc.setFontSize(opts.size);
+      doc.setTextColor(20, 20, 20);
+      const pad = 1.4 + (opts.indent ?? 0);
+      const lines = doc.splitTextToSize(pdfText(text), w - pad - 1.2) as string[];
+      const lineH = opts.size * 0.42;
+      const start = y + h / 2 - ((lines.length - 1) * lineH) / 2 + opts.size * 0.12;
+      lines.forEach((line, index) => doc.text(line, x + pad, start + index * lineH));
+    };
+
+    const paintRow = (x: number, y: number, row: PreschoolRow) => {
+    const h = rowHeight(row);
+    if (row.kind === "block") {
+      paintWrapped(x, y, colW, h, row.name, { bold: true, size: 12, fill: blockFill });
+      return h;
+    }
+    const indent = row.kind === "item" ? 5 : row.kind === "group" ? 2 : 0;
+    const fill = row.kind === "group" ? groupFill : undefined;
+    paintWrapped(x, y, widths.name, h, row.name, {
+      bold: row.kind !== "item",
+      size: FONT,
+      indent,
+      fill,
+    });
+    let cx = x + widths.name;
+    for (let i = 0; i < n; i++) {
+      paintCell(doc, cx, y, widths.period, h, row.kind === "group" ? "" : (row.marks[i] ?? ""), {
+        align: "center",
+        size: FONT,
+        fill,
+      });
+      cx += widths.period;
+    }
+    return h;
+  };
+
+  let col = 0;
+  let y = yStart;
+  let pageBottom = yStart;
+  let showColHead = true;
+  const colX = () => margin + col * (colW + gap);
+  drawColHead(colX(), y);
+  y += headH;
+  pageBottom = y;
+
+  const advanceColumn = () => {
+    pageBottom = Math.max(pageBottom, y);
+    if (col === 0) {
+      col = 1;
+      y = yStart;
+      if (showColHead) {
+        drawColHead(colX(), y);
+        y += headH;
+      }
+      return;
+    }
+    yStart = nextPreschoolPage(doc);
+    showColHead = false;
+    col = 0;
+    y = yStart;
+    pageBottom = y;
+  };
+
+  for (let i = 0; i < sheet.rows.length; i++) {
+    const row = sheet.rows[i];
+    const h = rowHeight(row);
+    const needsPartner = row.kind === "block" || row.kind === "group";
+    const partnerH = needsPartner && sheet.rows[i + 1] ? rowHeight(sheet.rows[i + 1]) : 0;
+    if (y + h + partnerH > bottom) advanceColumn();
+    y += paintRow(colX(), y, row);
+    pageBottom = Math.max(pageBottom, y);
+  }
+
+  const notes = sheet.appreciations;
+  const noteLines = notes.flatMap((note) => {
+    const prefix = note.label ? `${note.label} : ` : "";
+    const body = note.text.trim() || " ";
+    return doc.splitTextToSize(pdfText(`${prefix}${body}`), pageW - margin * 2) as string[];
+  });
+  const noteH = 8 + Math.max(1, noteLines.length) * 4.6 + 24 + (showDecision ? 18 : 0);
+  y = pageBottom;
+  if (y + 12 + noteH > bottom) {
+    y = nextPreschoolPage(doc);
+  } else {
+    y += 12;
+  }
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(8);
+  doc.setFontSize(12);
   doc.setTextColor(20, 20, 20);
-  doc.text("Appréciation générale", margin, ny);
-  ny += 4;
-  if (!notes.length) return;
+  doc.text("Appréciation générale", margin, y);
+  y += 5.5;
   doc.setFont("helvetica", "normal");
-  const width = pageW - margin * 2;
+  doc.setFontSize(FONT);
   for (const note of notes) {
     const prefix = note.label ? `${note.label} : ` : "";
-    const lines = doc.splitTextToSize(pdfText(`${prefix}${note.text}`), width).slice(0, 3) as string[];
-    doc.text(lines, margin, ny);
-    ny += lines.length * 3.5 + 1.4;
+    const lines = doc.splitTextToSize(pdfText(`${prefix}${note.text.trim()}`), pageW - margin * 2) as string[];
+    if (!note.text.trim()) {
+      doc.setDrawColor(35, 35, 35);
+      doc.line(margin, y + 1, pageW - margin, y + 1);
+      y += 6;
+      continue;
+    }
+    doc.text(lines, margin, y);
+    y += lines.length * 4.6 + 1.6;
   }
+  if (showDecision) {
+    y += 8;
+    if (y + 18 > bottom) y = nextPreschoolPage(doc);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(FONT);
+    doc.setTextColor(20, 20, 20);
+    const decision = sheet.identity.decision.trim();
+    doc.text(pdfText(decision ? `Décision de fin d'année : ${decision}` : "Décision de fin d'année :"), margin, y);
+    if (!decision) {
+      y += 8;
+      doc.setDrawColor(35, 35, 35);
+      doc.setLineWidth(0.25);
+      doc.line(margin, y, margin + 110, y);
+    }
+  }
+  y += 18;
+  if (y + 10 > bottom) y = nextPreschoolPage(doc);
+  doc.setDrawColor(35, 35, 35);
+  doc.setLineWidth(0.25);
+  doc.line(margin, y, margin + 55, y);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(FONT);
+  doc.setTextColor(20, 20, 20);
+  doc.text("Signature de la Direction", margin, y + 5);
+  stampPreschoolPages(doc, firstPage, doc.getNumberOfPages());
 }
 
 export async function buildBulletinSheetsPdf(opts: {
@@ -653,17 +901,27 @@ export async function buildBulletinSheetsPdf(opts: {
   showDecision?: boolean;
   pages: Page[];
 }): Promise<Blob> {
-  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "letter" });
+  const preschool = opts.pages.some((page) => page.type === "preschool");
+  const doc = new jsPDF({
+    orientation: preschool ? "landscape" : "portrait",
+    unit: "mm",
+    format: "letter",
+  });
   const logo = await loadLogo(opts.school?.logo_url);
+  const ctx: DrawCtx = {
+    doc,
+    school: opts.school,
+    logo,
+    yearName: opts.yearName,
+    subtitle: opts.subtitle || "",
+  };
   const pages = opts.pages.length ? opts.pages : [];
   pages.forEach((page, index) => {
     if (index > 0) doc.addPage();
-    const top = drawBanner(doc, opts.school, logo, opts.yearName, opts.subtitle || "");
-    if (page.type === "school") drawSchoolSheet(doc, top, page.sheet, !!opts.showDecision);
-    else drawPreschoolSheet(doc, top, page.sheet, !!opts.showDecision);
+    const top = drawBanner(ctx);
+    if (page.type === "school") drawSchoolSheet(ctx, top, page.sheet, !!opts.showDecision);
+    else drawPreschoolSheet(ctx, top, page.sheet, !!opts.showDecision);
   });
-  if (!pages.length) {
-    drawBanner(doc, opts.school, logo, opts.yearName, opts.subtitle || "");
-  }
+  if (!pages.length) drawBanner(ctx);
   return doc.output("blob");
 }

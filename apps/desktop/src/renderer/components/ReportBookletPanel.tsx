@@ -3,8 +3,6 @@ import { API_BASE, fetchWithAuth } from "@/services/api";
 import { ExportPdfButton } from "@/components/ExportPdfButton";
 import { periodScopeFromLevel } from "@/lib/educationLevels";
 import {
-  PRESCHOOL_FREQUENCIES,
-  PRESCHOOL_LEVELS,
   preschoolFrequencyLabel,
   preschoolLevelLabel,
   YEAR_END_DECISIONS,
@@ -22,7 +20,12 @@ type ClassItem = { id: string; name: string; is_preschool?: boolean; level?: str
 type YearItem = { id: string; name: string };
 type RoomItem = { id: string; name: string; class_id?: string | null; active?: boolean };
 type PeriodItem = { id: string; name: string; scope?: string; order_index?: number };
-type SubjectItem = { id: string; name: string };
+type SubjectItem = {
+  id: string;
+  name: string;
+  section?: string | null;
+  preschool_group?: string | null;
+};
 type StudentItem = {
   id: string;
   first_name: string;
@@ -44,10 +47,8 @@ function decisionLabel(value?: string | null): string {
 
 function preschoolMark(cell?: { level?: string; frequency?: string; observation?: string }): string {
   if (!cell) return "";
-  const levelLabel = cell.level ? preschoolLevelLabel(cell.level) : "";
-  const freqLabel = cell.frequency ? preschoolFrequencyLabel(cell.frequency) : "";
-  const level = PRESCHOOL_LEVELS.find((x) => x.label === levelLabel)?.abbr ?? "";
-  const freq = PRESCHOOL_FREQUENCIES.find((x) => x.label === freqLabel)?.abbr ?? "";
+  const level = cell.level ? preschoolLevelLabel(cell.level) : "";
+  const freq = cell.frequency ? preschoolFrequencyLabel(cell.frequency) : "";
   const bits = [level, freq].filter(Boolean);
   if (bits.length) return bits.join(" ");
   return cell.observation?.trim() || "";
@@ -162,7 +163,12 @@ export function ReportBookletPanel({ classes }: { classes: ClassItem[] }) {
       .then((r) => r.json())
       .then((data) => {
         if (cancelled) return;
-        const list: SubjectItem[] = (data.subjects ?? []).map((s: SubjectItem) => ({ id: s.id, name: s.name }));
+        const list: SubjectItem[] = (data.subjects ?? []).map((s: SubjectItem) => ({
+          id: s.id,
+          name: s.name,
+          section: s.section ?? null,
+          preschool_group: s.preschool_group ?? null,
+        }));
         setSubjects(list);
         setSubjectIds(list.map((s) => s.id));
       })
@@ -221,7 +227,14 @@ export function ReportBookletPanel({ classes }: { classes: ClassItem[] }) {
       roomName && !student.room_name ? { ...student, room_name: roomName } : student,
     );
     const picked = new Set(studentIds);
-    const subjectList = subjects.filter((s) => subjectIds.includes(s.id)).map((s) => ({ id: s.id, name: s.name }));
+    const subjectList = subjects
+      .filter((s) => subjectIds.includes(s.id))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        section: s.section ?? null,
+        preschool_group: s.preschool_group ?? null,
+      }));
     const preschool = !!selectedClass.is_preschool;
     const results = new Map<string, SchoolResults & PreschoolResults>();
     const queue = [...cohort];

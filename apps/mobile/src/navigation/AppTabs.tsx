@@ -84,7 +84,7 @@ function WorkStack() {
       <WorkStackNav.Screen name="Attendance" component={AttendanceScreen} options={{ title: 'Appel' }} />
       <WorkStackNav.Screen name="TeacherHub" component={TeacherHubScreen} options={{ title: 'Tableau professeur' }} />
       <WorkStackNav.Screen name="Agenda" component={AgendaScreen} options={{ title: 'Agenda' }} />
-      <WorkStackNav.Screen name="Grades" component={GradesScreen} options={{ title: 'Saisie des notes' }} />
+      <WorkStackNav.Screen name="Grades" component={GradesScreen} options={{ title: 'Examens' }} />
       <WorkStackNav.Screen
         name="Discipline"
         component={DisciplineScreen}

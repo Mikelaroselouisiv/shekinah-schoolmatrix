@@ -857,7 +857,7 @@ export function DashboardGradesPage() {
       <div className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-slate-200/80 bg-white/80 px-5 py-4 shadow-sm">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-teal-700">Pédagogie</p>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Saisie des notes</h2>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Examens</h2>
         </div>
       </div>
 

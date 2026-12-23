@@ -13,7 +13,7 @@ const ROUTE_LABELS: Record<string, string> = {
   "moniteur-finance": "Moniteur Finance",
   comptabilite: "Comptabilité",
   school: "Gestion établissement",
-  grades: "Saisie des notes",
+  grades: "Examens",
   "academic-years": "Années et périodes",
   coefficients: "Coefficients",
   roles: "Rôles",

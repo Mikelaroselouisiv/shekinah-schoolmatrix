@@ -512,7 +512,7 @@ export function GradesScreen({}: Props) {
         keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 0}
       >
       <View style={styles.top}>
-        <Title>Saisie des notes</Title>
+        <Title>Examens</Title>
         {isPreschool ? (
           <View style={styles.stepRow}>
             <Pressable
