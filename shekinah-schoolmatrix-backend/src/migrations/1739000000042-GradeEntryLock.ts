@@ -53,7 +53,7 @@ export class GradeEntryLock1739000000042 implements MigrationInterface {
     `);
     await queryRunner.query(`
       INSERT INTO "grade_entry_lock" ("academic_year_id", "class_id", "subject_id", "period_id", "kind")
-      SELECT DISTINCT "academic_year_id", "class_id", NULL, "period_id", 'appreciation'
+      SELECT DISTINCT "academic_year_id", "class_id", NULL::uuid, "period_id", 'appreciation'
       FROM "preschool_appreciation"
       WHERE "academic_year_id" IS NOT NULL
         AND "class_id" IS NOT NULL
