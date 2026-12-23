@@ -152,6 +152,8 @@ export function DashboardGradesPage() {
   const [defaultCoefficient, setDefaultCoefficient] = useState<number | null>(null);
   const [rows, setRows] = useState<FormDataRow[]>([]);
   const [preschoolRows, setPreschoolRows] = useState<PreschoolFormDataRow[]>([]);
+  const [preschoolStep, setPreschoolStep] = useState<"notes" | "appreciations">("notes");
+  const [appreciationRows, setAppreciationRows] = useState<{ student_id: string; student_name: string; appreciation: string }[]>([]);
   const [evalMode, setEvalMode] = useState<"LEVEL" | "FREQUENCY">("LEVEL");
   const [isLastPeriod, setIsLastPeriod] = useState(false);
   const [tab, setTab] = useState<"saisie" | "carnets">("saisie");
@@ -184,21 +186,31 @@ export function DashboardGradesPage() {
   const [classSubjectsForSaisie, setClassSubjectsForSaisie] = useState<Subject[]>([]);
   const [canEditGrades, setCanEditGrades] = useState(true);
   const draftUserId = String(user?.id ?? user?.userId ?? "");
+  const appreciationStep = !!selectedClass?.is_preschool && preschoolStep === "appreciations";
+  const draftPreschoolRows = appreciationStep
+    ? appreciationRows.map((row) => ({
+        student_id: row.student_id,
+        level: null,
+        frequency: null,
+        appreciation: row.appreciation,
+        decision: null,
+      }))
+    : preschoolRows;
   const gradeDraft = useGradeEntryDraft({
     scope:
-      draftUserId && academicYearId && classId && subjectId && periodId
+      draftUserId && academicYearId && classId && periodId && (appreciationStep || subjectId)
         ? {
             userId: draftUserId,
             academicYearId,
             classId,
-            subjectId,
+            subjectId: appreciationStep ? "__appreciation__" : subjectId,
             periodId,
           }
         : null,
     canEdit: canEditGrades,
     isPreschool: selectedClass?.is_preschool ?? false,
     rows,
-    preschoolRows,
+    preschoolRows: draftPreschoolRows,
   });
 
   async function loadAcademicYearsAndClasses() {
@@ -527,7 +539,12 @@ export function DashboardGradesPage() {
   }, [classId]);
 
   useEffect(() => {
+    if (!selectedClass?.is_preschool) setPreschoolStep("notes");
+  }, [selectedClass?.is_preschool]);
+
+  useEffect(() => {
     gradeDraft.hold();
+    if (appreciationStep) return;
     if (!academicYearId || !classId || !roomId || !subjectId || !periodId) {
       setTeacher(null);
       setDefaultCoefficient(null);
@@ -598,6 +615,71 @@ export function DashboardGradesPage() {
     subjectId,
     periodId,
     selectedClass?.is_preschool,
+    appreciationStep,
+    draftUserId,
+    gradeDraft.hold,
+    gradeDraft.capture,
+  ]);
+
+  useEffect(() => {
+    if (!appreciationStep) return;
+    gradeDraft.hold();
+    if (!academicYearId || !classId || !roomId || !periodId) {
+      setAppreciationRows([]);
+      return;
+    }
+    const scope: GradeDraftScope | null = draftUserId
+      ? { userId: draftUserId, academicYearId, classId, subjectId: "__appreciation__", periodId }
+      : null;
+    let cancelled = false;
+    setFormLoading(true);
+    setError("");
+    const room = `&room_id=${encodeURIComponent(roomId)}`;
+    fetchWithAuth(
+      `${API_BASE}/grades/preschool/appreciations?academic_year_id=${academicYearId}&class_id=${classId}&period_id=${periodId}${room}`,
+    )
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        if (data.message && !data.rows) throw new Error(data.message);
+        const editable = data.can_edit !== false;
+        setCanEditGrades(editable);
+        const serverRows = (data.rows ?? []).map((r: { student_id: string; student_name: string; appreciation?: string }) => ({
+          student_id: r.student_id,
+          student_name: r.student_name,
+          level: null,
+          frequency: null,
+          appreciation: r.appreciation ?? "",
+          decision: null,
+        }));
+        const merged = gradeDraft.capture(scope, serverRows, "preschool", editable, () => !cancelled);
+        if (cancelled) return;
+        setAppreciationRows(
+          merged.map((row) => ({
+            student_id: row.student_id,
+            student_name: row.student_name,
+            appreciation: row.appreciation ?? "",
+          })),
+        );
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        gradeDraft.hold();
+        setError(e instanceof Error ? e.message : "Erreur");
+        setAppreciationRows([]);
+      })
+      .finally(() => {
+        if (!cancelled) setFormLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    appreciationStep,
+    academicYearId,
+    classId,
+    roomId,
+    periodId,
     draftUserId,
     gradeDraft.hold,
     gradeDraft.capture,
@@ -605,6 +687,42 @@ export function DashboardGradesPage() {
 
   async function handleSaveGrades(e: React.FormEvent) {
     e.preventDefault();
+    if (appreciationStep) {
+      if (!canEditGrades || !academicYearId || !classId || !roomId || !periodId) return;
+      const scope: GradeDraftScope | null = draftUserId
+        ? { userId: draftUserId, academicYearId, classId, subjectId: "__appreciation__", periodId }
+        : null;
+      setSaving(true);
+      setError("");
+      gradeDraft.pause();
+      try {
+        const res = await fetchWithAuth(`${API_BASE}/grades/preschool/appreciations`, {
+          method: "POST",
+          body: JSON.stringify({
+            academic_year_id: academicYearId,
+            class_id: classId,
+            period_id: periodId,
+            room_id: roomId,
+            appreciations: appreciationRows.map((r) => ({
+              student_id: r.student_id,
+              text: r.appreciation?.trim() || "",
+            })),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || "Erreur enregistrement");
+        gradeDraft.forget(scope);
+        gradeDraft.acceptCurrent();
+        if (isTeacherRole(currentUserRole)) setCanEditGrades(false);
+        setError("");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Erreur");
+      } finally {
+        gradeDraft.resume();
+        setSaving(false);
+      }
+      return;
+    }
     if (!canEditGrades || !academicYearId || !classId || !roomId || !subjectId || !periodId) return;
     const isPreschool = selectedClass?.is_preschool ?? false;
     if (!isPreschool && (defaultCoefficient == null || defaultCoefficient <= 0)) return;
@@ -626,10 +744,6 @@ export function DashboardGradesPage() {
               student_id: r.student_id,
               level: evalMode === "LEVEL" ? r.level?.trim() || undefined : undefined,
               frequency: evalMode === "FREQUENCY" ? r.frequency?.trim() || undefined : undefined,
-            })),
-            appreciations: preschoolRows.map((r) => ({
-              student_id: r.student_id,
-              text: r.appreciation?.trim() || "",
             })),
             ...(isLastPeriod
               ? {
@@ -682,10 +796,6 @@ export function DashboardGradesPage() {
             subject_id: subjectId,
             period_id: periodId,
             grades: preschoolRows.map((r) => ({ student_id: r.student_id })),
-            appreciations: preschoolRows.map((r) => ({
-              student_id: r.student_id,
-              text: r.appreciation?.trim() || "",
-            })),
           }
         : {
             academic_year_id: academicYearId,
@@ -729,7 +839,9 @@ export function DashboardGradesPage() {
   }
 
   const isPreschool = selectedClass?.is_preschool ?? false;
-  const canLoadForm = academicYearId && classId && roomId && subjectId && periodId;
+  const canLoadForm = appreciationStep
+    ? academicYearId && classId && roomId && periodId
+    : academicYearId && classId && roomId && subjectId && periodId;
   const isTeacher = isTeacherRole(currentUserRole);
   const classesForSaisie = isTeacher ? teacherClasses : classes;
   const subjectsForSaisie = isTeacher ? teacherSubjectsInClass : classSubjectsForSaisie;
@@ -775,6 +887,25 @@ export function DashboardGradesPage() {
 
       {tab === "saisie" ? (
       <>
+        {isPreschool ? (
+          <div className="inline-flex rounded-full bg-slate-100 p-1 ring-1 ring-slate-200">
+            {([
+              ["notes", "Notes"],
+              ["appreciations", "Appréciations"],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setPreschoolStep(id)}
+                className={`rounded-full px-4 py-1.5 text-sm font-medium transition ${
+                  preschoolStep === id ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
           <label className="block space-y-1.5">
             <span className="block text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Année</span>
@@ -818,6 +949,7 @@ export function DashboardGradesPage() {
               ))}
             </select>
           </label>
+          {!appreciationStep ? (
           <label className="block space-y-1.5">
             <span className="block text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Matière</span>
             <select
@@ -836,6 +968,7 @@ export function DashboardGradesPage() {
               )}
             </select>
           </label>
+          ) : null}
           <label className="block space-y-1.5">
             <span className="block text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Période</span>
             <select
@@ -860,11 +993,13 @@ export function DashboardGradesPage() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-3">
                   <p className="text-sm font-medium text-slate-800">
-                    {subjectName}{periodName ? ` · ${periodName}` : ""}
+                    {appreciationStep
+                      ? `Appréciation générale${periodName ? ` · ${periodName}` : ""}`
+                      : `${subjectName}${periodName ? ` · ${periodName}` : ""}`}
                     {!isPreschool ? ` · coef. ${bareme ?? "—"}` : ""}
-                    {teacher ? ` · ${teacher.name}` : ""}
+                    {teacher && !appreciationStep ? ` · ${teacher.name}` : ""}
                   </p>
-                  {isPreschool ? (
+                  {isPreschool && !appreciationStep ? (
                     <div className="inline-flex rounded-full bg-white p-1 ring-1 ring-slate-200">
                       <button
                         type="button"
@@ -890,8 +1025,9 @@ export function DashboardGradesPage() {
                 {canEditGrades ? (
                   <div className="flex flex-wrap gap-2">
                     <button type="submit" disabled={saving || (!isPreschool && bareme == null)} className="app-btn-primary disabled:opacity-60">
-                      {saving ? "Enregistrement..." : isPreschool && isLastPeriod ? "Enregistrer" : "Enregistrer les notes"}
+                      {saving ? "Enregistrement..." : appreciationStep ? "Enregistrer les appréciations" : isPreschool && isLastPeriod ? "Enregistrer" : "Enregistrer les notes"}
                     </button>
+                    {!appreciationStep ? (
                     <button
                       type="button"
                       disabled={saving}
@@ -900,10 +1036,13 @@ export function DashboardGradesPage() {
                     >
                       Supprimer les notes
                     </button>
+                    ) : null}
                   </div>
                 ) : (
                   <p className="text-sm font-medium text-amber-700">
-                    Notes déjà enregistrées. Seuls les responsables peuvent les modifier.
+                    {appreciationStep
+                      ? "Appréciations déjà enregistrées. Seuls les responsables peuvent les modifier."
+                      : "Notes déjà enregistrées. Seuls les responsables peuvent les modifier."}
                   </p>
                 )}
               </div>
@@ -914,7 +1053,30 @@ export function DashboardGradesPage() {
                 </p>
               ) : null}
 
-              {isPreschool ? (
+              {appreciationStep ? (
+                <div className="space-y-4">
+                  <p className="text-sm text-slate-600">
+                    Une appréciation générale par élève. Elle s’imprimera sur le bulletin de ce contrôle.
+                  </p>
+                  {appreciationRows.length === 0 ? (
+                    <p className="rounded-2xl border border-slate-200 bg-white px-4 py-8 text-center text-slate-500">Aucun élève dans cette salle</p>
+                  ) : (
+                    appreciationRows.map((r) => (
+                      <label key={r.student_id} className="block rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                        <span className="mb-2 block text-sm font-semibold text-slate-900">{r.student_name}</span>
+                        <textarea
+                          rows={6}
+                          value={r.appreciation}
+                          disabled={!canEditGrades}
+                          onChange={(e) => setAppreciationRows((prev) => prev.map((row) => row.student_id === r.student_id ? { ...row, appreciation: e.target.value } : row))}
+                          placeholder="Écrire l’appréciation générale"
+                          className="min-h-[168px] w-full resize-y rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-base leading-7 text-slate-900 outline-none focus:border-teal-600 focus:bg-white disabled:cursor-not-allowed disabled:opacity-70"
+                        />
+                      </label>
+                    ))
+                  )}
+                </div>
+              ) : isPreschool ? (
                 <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
                   <table className="w-full text-left text-sm">
                     <thead className="bg-slate-50 border-b border-slate-200">
@@ -925,7 +1087,6 @@ export function DashboardGradesPage() {
                         ) : (
                           <th className="px-4 py-3 font-medium text-slate-900 w-44">Fréquence</th>
                         )}
-                        <th className="px-4 py-3 font-medium text-slate-900">Appréciation générale</th>
                         {isLastPeriod ? (
                           <th className="px-4 py-3 font-medium text-slate-900 w-48">Décision</th>
                         ) : null}
@@ -933,7 +1094,7 @@ export function DashboardGradesPage() {
                     </thead>
                     <tbody>
                       {preschoolRows.length === 0 ? (
-                        <tr><td colSpan={isLastPeriod ? 4 : 3} className="px-4 py-8 text-center text-slate-500">Aucun élève dans cette salle</td></tr>
+                        <tr><td colSpan={isLastPeriod ? 3 : 2} className="px-4 py-8 text-center text-slate-500">Aucun élève dans cette salle</td></tr>
                       ) : (
                         preschoolRows.map((r) => (
                           <tr key={r.student_id} className="border-b border-slate-100 hover:bg-slate-50/50">
@@ -973,15 +1134,6 @@ export function DashboardGradesPage() {
                                 </select>
                               </td>
                             )}
-                            <td className="px-4 py-2">
-                              <input
-                                type="text"
-                                value={r.appreciation ?? ""}
-                                onChange={(e) => setPreschoolRows((prev) => prev.map((row) => row.student_id === r.student_id ? { ...row, appreciation: e.target.value } : row))}
-                                className={FIELD}
-                                disabled={!canEditGrades}
-                              />
-                            </td>
                             {isLastPeriod ? (
                               <td className="px-4 py-2">
                                 <select

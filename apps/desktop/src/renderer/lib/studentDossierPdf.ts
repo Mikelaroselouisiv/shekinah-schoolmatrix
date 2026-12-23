@@ -39,6 +39,7 @@ export type StudentDossierYear = {
     periods?: { id: string; name: string }[];
     subjects?: { id: string; name: string }[];
     cells?: Record<string, { level?: string; frequency?: string; observation?: string }>;
+    appreciations?: { period_id: string; text?: string | null }[];
   } | null;
   payment?: {
     academic_year?: string;
@@ -267,7 +268,6 @@ export function buildStudentDossierSections(
               row[`period_${i}`] = [
                 preschoolLevelLabel(cell?.level),
                 preschoolFrequencyLabel(cell?.frequency),
-                cell?.observation,
               ]
                 .filter(Boolean)
                 .join(" · ") || "—";
@@ -276,6 +276,23 @@ export function buildStudentDossierSections(
           }),
         },
       });
+      const notes = (pre.appreciations ?? []).filter((item) => item.text?.trim());
+      if (notes.length) {
+        const periodName = new Map((pre.periods ?? []).map((period) => [period.id, period.name]));
+        sections.push({
+          title: `Appréciations générales — ${yearTitle}`,
+          table: {
+            columns: [
+              { header: "Contrôle", key: "period" },
+              { header: "Appréciation", key: "text" },
+            ],
+            rows: notes.map((item) => ({
+              period: periodName.get(item.period_id) || "Contrôle",
+              text: item.text?.trim() || "",
+            })),
+          },
+        });
+      }
     }
   }
 

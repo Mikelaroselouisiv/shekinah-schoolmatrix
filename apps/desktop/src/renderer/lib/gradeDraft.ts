@@ -24,6 +24,7 @@ type PreschoolLike = {
   student_id: string;
   level?: string | null;
   frequency?: string | null;
+  appreciation?: string | null;
   observation?: string | null;
   decision?: string | null;
 };
@@ -39,7 +40,7 @@ type PreschoolGradeCell = {
   student_id: string;
   level: string | null;
   frequency: string | null;
-  observation: string;
+  appreciation: string;
   decision: string | null;
 };
 
@@ -80,7 +81,7 @@ function preschoolCells(rows: PreschoolLike[]): PreschoolGradeCell[] {
     student_id: row.student_id,
     level: row.level || null,
     frequency: row.frequency || null,
-    observation: row.observation ?? "",
+    appreciation: row.appreciation ?? row.observation ?? "",
     decision: row.decision || null,
   }));
 }
@@ -120,7 +121,7 @@ function applyPreschoolDraft<T extends PreschoolLike>(rows: T[], cells: Preschoo
       ...row,
       level: cell.level,
       frequency: cell.frequency,
-      observation: cell.observation,
+      appreciation: cell.appreciation ?? (cell as { observation?: string }).observation ?? "",
       decision: cell.decision,
     };
   });

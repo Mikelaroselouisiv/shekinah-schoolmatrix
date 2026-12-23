@@ -22,7 +22,6 @@ type PreschoolFormDataRow = {
   student_name: string;
   level: string | null;
   frequency: string | null;
-  observation: string;
   grade_id: string | null;
 };
 type CoefficientItem = {
@@ -68,6 +67,8 @@ export default function GradesPage() {
   const [defaultCoefficient, setDefaultCoefficient] = useState<number | null>(null);
   const [rows, setRows] = useState<FormDataRow[]>([]);
   const [preschoolRows, setPreschoolRows] = useState<PreschoolFormDataRow[]>([]);
+  const [preschoolStep, setPreschoolStep] = useState<"notes" | "appreciations">("notes");
+  const [appreciationRows, setAppreciationRows] = useState<{ student_id: string; student_name: string; appreciation: string }[]>([]);
   const [saving, setSaving] = useState(false);
 
   const [coefficients, setCoefficients] = useState<CoefficientItem[]>([]);
@@ -356,7 +357,14 @@ export default function GradesPage() {
       .catch(() => setTeacherSubjectsInClass([]));
   }, [currentUserRole, classId]);
 
+  const appreciationStep = !!selectedClass?.is_preschool && preschoolStep === "appreciations";
+
   useEffect(() => {
+    if (!selectedClass?.is_preschool) setPreschoolStep("notes");
+  }, [selectedClass?.is_preschool]);
+
+  useEffect(() => {
+    if (appreciationStep) return;
     if (!academicYearId || !classId || !subjectId || !periodId) {
       setTeacher(null);
       setDefaultCoefficient(null);
@@ -392,10 +400,67 @@ export default function GradesPage() {
         setPreschoolRows([]);
       })
       .finally(() => setFormLoading(false));
-  }, [academicYearId, classId, subjectId, periodId, selectedClass?.is_preschool]);
+  }, [academicYearId, classId, subjectId, periodId, selectedClass?.is_preschool, appreciationStep]);
+
+  useEffect(() => {
+    if (!appreciationStep) return;
+    if (!academicYearId || !classId || !periodId) {
+      setAppreciationRows([]);
+      return;
+    }
+    setFormLoading(true);
+    setError("");
+    fetchWithAuth(
+      `${API_BASE}/grades/preschool/appreciations?academic_year_id=${academicYearId}&class_id=${classId}&period_id=${periodId}`,
+    )
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.message && !data.rows) throw new Error(data.message);
+        setCanEditGrades(data.can_edit !== false);
+        setAppreciationRows(
+          (data.rows ?? []).map((r: { student_id: string; student_name: string; appreciation?: string }) => ({
+            student_id: r.student_id,
+            student_name: r.student_name,
+            appreciation: r.appreciation ?? "",
+          })),
+        );
+      })
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : "Erreur");
+        setAppreciationRows([]);
+      })
+      .finally(() => setFormLoading(false));
+  }, [appreciationStep, academicYearId, classId, periodId]);
 
   async function handleSaveGrades(e: React.FormEvent) {
     e.preventDefault();
+    if (appreciationStep) {
+      if (!canEditGrades || !academicYearId || !classId || !periodId) return;
+      setSaving(true);
+      setError("");
+      try {
+        const res = await fetchWithAuth(`${API_BASE}/grades/preschool/appreciations`, {
+          method: "POST",
+          body: JSON.stringify({
+            academic_year_id: academicYearId,
+            class_id: classId,
+            period_id: periodId,
+            appreciations: appreciationRows.map((r) => ({
+              student_id: r.student_id,
+              text: r.appreciation?.trim() || "",
+            })),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || "Erreur enregistrement");
+        setError("");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Erreur");
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     if (!canEditGrades || !academicYearId || !classId || !subjectId || !periodId) return;
     const isPreschool = selectedClass?.is_preschool ?? false;
     setSaving(true);
@@ -412,7 +477,6 @@ export default function GradesPage() {
               student_id: r.student_id,
               level: r.level?.trim() || undefined,
               frequency: r.frequency?.trim() || undefined,
-              observation: r.observation?.trim() || undefined,
             })),
           }
         : {
@@ -439,7 +503,9 @@ export default function GradesPage() {
   }
 
   const isPreschool = selectedClass?.is_preschool ?? false;
-  const canLoadForm = academicYearId && classId && subjectId && periodId;
+  const canLoadForm = appreciationStep
+    ? academicYearId && classId && periodId
+    : academicYearId && classId && subjectId && periodId;
   const isTeacher = currentUserRole === "TEACHER";
   const classesForSaisie = isTeacher ? teacherClasses : classes;
   const subjectsForSaisie = isTeacher ? teacherSubjectsInClass : subjects;
@@ -490,6 +556,13 @@ export default function GradesPage() {
               ))}
             </select>
           </div>
+          {isPreschool ? (
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setPreschoolStep("notes")} className={`rounded-lg px-3 py-2 text-sm ${preschoolStep === "notes" ? "bg-teal-700 text-white" : "bg-slate-100 text-slate-700"}`}>Notes</button>
+              <button type="button" onClick={() => setPreschoolStep("appreciations")} className={`rounded-lg px-3 py-2 text-sm ${preschoolStep === "appreciations" ? "bg-teal-700 text-white" : "bg-slate-100 text-slate-700"}`}>Appréciations</button>
+            </div>
+          ) : null}
+          {!appreciationStep ? (
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1">Matière</label>
             <select
@@ -508,6 +581,7 @@ export default function GradesPage() {
               )}
             </select>
           </div>
+          ) : null}
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1">Période</label>
             <select
@@ -532,20 +606,40 @@ export default function GradesPage() {
             <form onSubmit={handleSaveGrades} className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm text-slate-600">
-                  {subjectName} — {periodName}
-                  {teacher && <span className="ml-2">(Enseignant : {teacher.name})</span>}
-                  {isPreschool && <span className="ml-2 font-medium text-amber-700">— Évaluation préscolaire</span>}
+                  {appreciationStep ? `Appréciation générale — ${periodName}` : `${subjectName} — ${periodName}`}
+                  {teacher && !appreciationStep && <span className="ml-2">(Enseignant : {teacher.name})</span>}
+                  {isPreschool && !appreciationStep && <span className="ml-2 font-medium text-amber-700">— Évaluation préscolaire</span>}
                 </p>
                 {canEditGrades ? (
                   <button type="submit" disabled={saving} className="app-btn-primary disabled:opacity-60">
-                    {saving ? "Enregistrement..." : "Enregistrer les notes"}
+                    {saving ? "Enregistrement..." : appreciationStep ? "Enregistrer les appréciations" : "Enregistrer les notes"}
                   </button>
                 ) : (
-                  <p className="text-sm text-amber-700 font-medium">Les notes ont été enregistrées. Seul le directeur général peut les modifier.</p>
+                  <p className="text-sm text-amber-700 font-medium">
+                    {appreciationStep
+                      ? "Les appréciations ont été enregistrées. Seuls les responsables peuvent les modifier."
+                      : "Les notes ont été enregistrées. Seul le directeur général peut les modifier."}
+                  </p>
                 )}
               </div>
 
-              {isPreschool ? (
+              {appreciationStep ? (
+                <div className="space-y-4">
+                  {appreciationRows.map((r) => (
+                    <label key={r.student_id} className="block rounded-xl border border-[var(--app-border)] bg-white p-4">
+                      <span className="mb-2 block text-sm font-semibold text-slate-900">{r.student_name}</span>
+                      <textarea
+                        rows={6}
+                        value={r.appreciation}
+                        disabled={!canEditGrades}
+                        onChange={(e) => setAppreciationRows((prev) => prev.map((row) => row.student_id === r.student_id ? { ...row, appreciation: e.target.value } : row))}
+                        placeholder="Écrire l’appréciation générale"
+                        className="min-h-[168px] w-full resize-y rounded-lg border border-[var(--app-border)] px-3 py-3 text-base leading-7 disabled:bg-slate-50"
+                      />
+                    </label>
+                  ))}
+                </div>
+              ) : isPreschool ? (
                 <div className="overflow-x-auto rounded-xl border border-[var(--app-border)]">
                   <table className="w-full text-left text-sm">
                     <thead className="bg-slate-50 border-b border-[var(--app-border)]">
@@ -553,12 +647,11 @@ export default function GradesPage() {
                         <th className="px-4 py-3 font-medium text-slate-900">Élève</th>
                         <th className="px-4 py-3 font-medium text-slate-900 w-32">Niveau</th>
                         <th className="px-4 py-3 font-medium text-slate-900 w-32">Fréquence</th>
-                        <th className="px-4 py-3 font-medium text-slate-900">Observation</th>
                       </tr>
                     </thead>
                     <tbody>
                       {preschoolRows.length === 0 ? (
-                        <tr><td colSpan={4} className="px-4 py-8 text-center text-slate-500">Aucun élève dans cette classe</td></tr>
+                        <tr><td colSpan={3} className="px-4 py-8 text-center text-slate-500">Aucun élève dans cette classe</td></tr>
                       ) : (
                         preschoolRows.map((r) => (
                           <tr key={r.student_id} className="border-b border-[var(--app-border)] hover:bg-slate-50/50">
@@ -579,16 +672,6 @@ export default function GradesPage() {
                                 value={r.frequency ?? ""}
                                 onChange={(e) => setPreschoolRows((prev) => prev.map((row) => row.student_id === r.student_id ? { ...row, frequency: e.target.value || null } : row))}
                                 placeholder="Ex: Régulier"
-                                className="w-full border border-[var(--app-border)] rounded px-2 py-1.5 text-sm disabled:bg-slate-50 disabled:cursor-not-allowed"
-                                disabled={!canEditGrades}
-                              />
-                            </td>
-                            <td className="px-4 py-2">
-                              <input
-                                type="text"
-                                value={r.observation}
-                                onChange={(e) => setPreschoolRows((prev) => prev.map((row) => row.student_id === r.student_id ? { ...row, observation: e.target.value } : row))}
-                                placeholder="Observation"
                                 className="w-full border border-[var(--app-border)] rounded px-2 py-1.5 text-sm disabled:bg-slate-50 disabled:cursor-not-allowed"
                                 disabled={!canEditGrades}
                               />

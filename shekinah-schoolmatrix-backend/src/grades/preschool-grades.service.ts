@@ -302,6 +302,118 @@ export class PreschoolGradesService {
     return { ok: true };
   }
 
+  private async studentsForPreschoolForm(params: {
+    class_id: string;
+    teacher_id?: number;
+    room_id?: string;
+  }): Promise<Student[]> {
+    let students = params.teacher_id
+      ? await this.teachersService.findActiveStudentsInTeacherRooms(params.teacher_id, params.class_id)
+      : await this.studentRepo.find({
+          where: {
+            class: { id: params.class_id },
+            active: true,
+            ...(params.room_id ? { room: { id: params.room_id } } : {}),
+          },
+          relations: ['room'],
+          order: { last_name: 'ASC', first_name: 'ASC' },
+        });
+    if (params.teacher_id && params.room_id) {
+      students = students.filter((s) => s.room?.id === params.room_id);
+    }
+    return students;
+  }
+
+  async hasExistingAppreciations(params: {
+    academic_year_id: string;
+    period_id: string;
+    student_ids: string[];
+  }): Promise<boolean> {
+    if (!params.student_ids.length) return false;
+    const rows = await this.appreciationRepo.find({
+      where: {
+        academic_year: { id: params.academic_year_id },
+        period: { id: params.period_id },
+      },
+      relations: ['student'],
+    });
+    const wanted = new Set(params.student_ids);
+    return rows.some((row) => row.student?.id && wanted.has(row.student.id) && !!row.text?.trim());
+  }
+
+  async getAppreciationForm(params: {
+    academic_year_id: string;
+    class_id: string;
+    period_id: string;
+    teacher_id?: number;
+    room_id?: string;
+  }) {
+    const students = await this.studentsForPreschoolForm(params);
+    const appreciations = await this.appreciationRepo.find({
+      where: {
+        academic_year: { id: params.academic_year_id },
+        period: { id: params.period_id },
+      },
+      relations: ['student'],
+    });
+    const appreciationByStudent = new Map<string, string>();
+    for (const item of appreciations) {
+      const sid = item.student?.id;
+      if (sid && item.text?.trim()) appreciationByStudent.set(sid, item.text.trim());
+    }
+    return {
+      rows: students.map((student) => ({
+        student_id: student.id,
+        student_name: `${student.first_name} ${student.last_name}`,
+        appreciation: appreciationByStudent.get(student.id) ?? '',
+      })),
+      has_existing: students.some((student) => appreciationByStudent.has(student.id)),
+    };
+  }
+
+  async saveAppreciations(params: {
+    academic_year_id: string;
+    class_id: string;
+    period_id: string;
+    room_id?: string;
+    teacher_id?: number;
+    appreciations: { student_id: string; text?: string | null }[];
+  }): Promise<{ ok: boolean }> {
+    const students = await this.studentsForPreschoolForm(params);
+    const allowed = new Set(students.map((student) => student.id));
+    for (const item of params.appreciations) {
+      if (!item.student_id || !allowed.has(item.student_id)) continue;
+      const text = item.text?.trim() || '';
+      const existing = await this.appreciationRepo.findOne({
+        where: {
+          student: { id: item.student_id },
+          academic_year: { id: params.academic_year_id },
+          period: { id: params.period_id },
+        },
+      });
+      if (!text) {
+        if (existing) await this.appreciationRepo.remove(existing);
+        continue;
+      }
+      if (existing) {
+        existing.text = text;
+        existing.class = { id: params.class_id } as PreschoolAppreciation['class'];
+        await this.appreciationRepo.save(existing);
+      } else {
+        await this.appreciationRepo.save(
+          this.appreciationRepo.create({
+            student: { id: item.student_id },
+            academic_year: { id: params.academic_year_id },
+            class: { id: params.class_id },
+            period: { id: params.period_id },
+            text,
+          }),
+        );
+      }
+    }
+    return { ok: true };
+  }
+
   async getStudentPreschoolResults(studentId: string, academicYearId: string): Promise<any> {
     const student = await this.studentRepo.findOne({
       where: { id: studentId },

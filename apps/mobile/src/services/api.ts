@@ -1506,6 +1506,45 @@ export async function setSubjectPreschoolEval(
   await api.patch(`/subjects/${id}`, { preschool_eval });
 }
 
+export type PreschoolAppreciationRow = {
+  student_id: string;
+  student_name: string;
+  appreciation: string;
+};
+
+export async function getPreschoolAppreciations(params: {
+  academic_year_id: string;
+  class_id: string;
+  period_id: string;
+  room_id?: string;
+}): Promise<{
+  rows: PreschoolAppreciationRow[];
+  can_edit: boolean;
+}> {
+  const { data } = await api.get('/grades/preschool/appreciations', {
+    params: {
+      academic_year_id: params.academic_year_id,
+      class_id: params.class_id,
+      period_id: params.period_id,
+      room_id: params.room_id || undefined,
+    },
+  });
+  return {
+    rows: data?.rows || [],
+    can_edit: data?.can_edit !== false,
+  };
+}
+
+export async function savePreschoolAppreciations(body: {
+  academic_year_id: string;
+  class_id: string;
+  period_id: string;
+  room_id?: string;
+  appreciations: { student_id: string; text?: string | null }[];
+}): Promise<void> {
+  await api.post('/grades/preschool/appreciations', body);
+}
+
 export async function saveGrades(body: {
   academic_year_id: string;
   class_id: string;

@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Delete, Body, Query, Param, UseGuards, Req, ForbiddenException } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Body, Query, Param, UseGuards, Req, ForbiddenException, BadRequestException } from '@nestjs/common';
 import { GradesService } from './grades.service';
 import { PreschoolGradesService } from './preschool-grades.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -183,6 +183,72 @@ export class GradesController {
       }
     }
     await this.preschoolGradesService.savePreschoolGrades(body);
+    return { ok: true };
+  }
+
+  @DenyParents()
+  @Get('preschool/appreciations')
+  async getPreschoolAppreciations(
+    @Req() req: { user?: { role?: string; userId?: number; sub?: number; id?: number } },
+    @Query('academic_year_id') academicYearId?: string,
+    @Query('class_id') classId?: string,
+    @Query('period_id') periodId?: string,
+    @Query('room_id') roomId?: string,
+  ) {
+    if (!academicYearId || !classId || !periodId) {
+      throw new BadRequestException('Année, classe et contrôle sont requis.');
+    }
+    const uid = req.user?.userId ?? req.user?.sub ?? req.user?.id;
+    const data = await this.preschoolGradesService.getAppreciationForm({
+      academic_year_id: academicYearId,
+      class_id: classId,
+      period_id: periodId,
+      room_id: roomId || undefined,
+      teacher_id: isTeacherRoleName(req.user?.role) ? uid : undefined,
+    });
+    const can_edit = !isTeacherRoleName(req.user?.role) || !data.has_existing;
+    return { ok: true, ...data, can_edit: !!can_edit };
+  }
+
+  @DenyParents()
+  @Post('preschool/appreciations')
+  async savePreschoolAppreciations(
+    @Req() req: { user?: { role?: string; userId?: number; sub?: number; id?: number } },
+    @Body() body: {
+      academic_year_id: string;
+      class_id: string;
+      period_id: string;
+      room_id?: string;
+      appreciations: { student_id: string; text?: string | null }[];
+    },
+  ) {
+    if (!body.academic_year_id || !body.class_id || !body.period_id) {
+      throw new BadRequestException('Année, classe et contrôle sont requis.');
+    }
+    const uid = req.user?.userId ?? req.user?.sub ?? req.user?.id;
+    const teacher = isTeacherRoleName(req.user?.role);
+    if (teacher) {
+      const form = await this.preschoolGradesService.getAppreciationForm({
+        academic_year_id: body.academic_year_id,
+        class_id: body.class_id,
+        period_id: body.period_id,
+        room_id: body.room_id || undefined,
+        teacher_id: uid,
+      });
+      if (form.has_existing) {
+        throw new ForbiddenException(
+          'Les appréciations ont déjà été enregistrées. Un professeur ne peut plus les modifier.',
+        );
+      }
+    }
+    await this.preschoolGradesService.saveAppreciations({
+      academic_year_id: body.academic_year_id,
+      class_id: body.class_id,
+      period_id: body.period_id,
+      room_id: body.room_id || undefined,
+      teacher_id: teacher ? uid : undefined,
+      appreciations: body.appreciations ?? [],
+    });
     return { ok: true };
   }
 
