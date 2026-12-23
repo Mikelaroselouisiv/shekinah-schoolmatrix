@@ -5,7 +5,7 @@ import { useGradeEntryDraft, type GradeDraftScope } from "@/lib/gradeDraft";
 import { ExportPdfButton } from "@/components/ExportPdfButton";
 import { AppAccordion } from "@/components/AppAccordion";
 import { ReportBookletPanel } from "@/components/ReportBookletPanel";
-import { isTeacherRole } from "@/lib/dashboardRoles";
+import { canResetGradeLock, isTeacherRole } from "@/lib/dashboardRoles";
 import { pointsToTen } from "@/lib/gradeScale";
 import {
   PRESCHOOL_EVAL_FREQUENCY,
@@ -130,7 +130,7 @@ type ThresholdItem = {
 const FIELD = "class-input w-full";
 
 export function DashboardGradesPage() {
-  const { user } = useSchoolProfile();
+  const { user, rolePermissions } = useSchoolProfile();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -185,6 +185,9 @@ export function DashboardGradesPage() {
   const [teacherSubjectsInClass, setTeacherSubjectsInClass] = useState<Subject[]>([]);
   const [classSubjectsForSaisie, setClassSubjectsForSaisie] = useState<Subject[]>([]);
   const [canEditGrades, setCanEditGrades] = useState(true);
+  const [entrySubmitted, setEntrySubmitted] = useState(false);
+  const [formReloadKey, setFormReloadKey] = useState(0);
+  const [unlocking, setUnlocking] = useState(false);
   const draftUserId = String(user?.id ?? user?.userId ?? "");
   const appreciationStep = !!selectedClass?.is_preschool && preschoolStep === "appreciations";
   const draftPreschoolRows = appreciationStep
@@ -572,6 +575,7 @@ export function DashboardGradesPage() {
         setTeacher(data.teacher ?? null);
         const editable = data.can_edit !== false;
         setCanEditGrades(editable);
+        setEntrySubmitted(!!data.submitted);
         if (!isPreschool) {
           setDefaultCoefficient(data.default_coefficient ?? null);
           const merged = gradeDraft.capture(scope, data.rows ?? [], "standard", editable, () => !cancelled);
@@ -619,6 +623,7 @@ export function DashboardGradesPage() {
     draftUserId,
     gradeDraft.hold,
     gradeDraft.capture,
+    formReloadKey,
   ]);
 
   useEffect(() => {
@@ -644,6 +649,7 @@ export function DashboardGradesPage() {
         if (data.message && !data.rows) throw new Error(data.message);
         const editable = data.can_edit !== false;
         setCanEditGrades(editable);
+        setEntrySubmitted(!!data.submitted);
         const serverRows = (data.rows ?? []).map((r: { student_id: string; student_name: string; appreciation?: string }) => ({
           student_id: r.student_id,
           student_name: r.student_name,
@@ -683,6 +689,7 @@ export function DashboardGradesPage() {
     draftUserId,
     gradeDraft.hold,
     gradeDraft.capture,
+    formReloadKey,
   ]);
 
   async function handleSaveGrades(e: React.FormEvent) {
@@ -714,6 +721,7 @@ export function DashboardGradesPage() {
         gradeDraft.forget(scope);
         gradeDraft.acceptCurrent();
         if (isTeacherRole(currentUserRole)) setCanEditGrades(false);
+        setEntrySubmitted(true);
         setError("");
       } catch (e) {
         setError(e instanceof Error ? e.message : "Erreur");
@@ -740,6 +748,7 @@ export function DashboardGradesPage() {
             class_id: classId,
             subject_id: subjectId,
             period_id: periodId,
+            room_id: roomId,
             grades: preschoolRows.map((r) => ({
               student_id: r.student_id,
               level: evalMode === "LEVEL" ? r.level?.trim() || undefined : undefined,
@@ -759,6 +768,7 @@ export function DashboardGradesPage() {
             class_id: classId,
             subject_id: subjectId,
             period_id: periodId,
+            room_id: roomId,
             grades: rows.map((r) => ({
               student_id: r.student_id,
               coefficient: defaultCoefficient,
@@ -772,12 +782,47 @@ export function DashboardGradesPage() {
       gradeDraft.forget(scope);
       gradeDraft.acceptCurrent();
       if (isTeacherRole(currentUserRole)) setCanEditGrades(false);
+      setEntrySubmitted(true);
       setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Erreur");
     } finally {
       gradeDraft.resume();
       setSaving(false);
+    }
+  }
+
+  async function handleUnlock(scope: "subject" | "appreciation" | "class") {
+    if (!academicYearId || !classId || !roomId || !periodId) return;
+    if (scope === "subject" && !subjectId) return;
+    const message =
+      scope === "class"
+        ? "Redonner l’accès au professeur pour toutes les matières de cette salle et ce contrôle ? Les notes déjà enregistrées restent en place."
+        : scope === "appreciation"
+          ? "Redonner l’accès au professeur pour les appréciations de cette salle ? Les textes déjà enregistrés restent en place."
+          : "Redonner l’accès au professeur pour cette matière dans cette salle ? Les notes déjà enregistrées restent en place.";
+    if (!window.confirm(message)) return;
+    setUnlocking(true);
+    setError("");
+    try {
+      const res = await fetchWithAuth(`${API_BASE}/grades/unlock`, {
+        method: "POST",
+        body: JSON.stringify({
+          academic_year_id: academicYearId,
+          class_id: classId,
+          period_id: periodId,
+          room_id: roomId,
+          subject_id: subjectId || undefined,
+          scope: scope === "class" ? "room" : scope,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Impossible de redonner l’accès");
+      setFormReloadKey((n) => n + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Erreur");
+    } finally {
+      setUnlocking(false);
     }
   }
 
@@ -795,6 +840,7 @@ export function DashboardGradesPage() {
             class_id: classId,
             subject_id: subjectId,
             period_id: periodId,
+            room_id: roomId,
             grades: preschoolRows.map((r) => ({ student_id: r.student_id })),
           }
         : {
@@ -802,6 +848,7 @@ export function DashboardGradesPage() {
             class_id: classId,
             subject_id: subjectId,
             period_id: periodId,
+            room_id: roomId,
             grades: rows.map((r) => ({
               student_id: r.student_id,
               coefficient: defaultCoefficient,
@@ -843,6 +890,7 @@ export function DashboardGradesPage() {
     ? academicYearId && classId && roomId && periodId
     : academicYearId && classId && roomId && subjectId && periodId;
   const isTeacher = isTeacherRole(currentUserRole);
+  const canResetLock = canResetGradeLock(currentUserRole, rolePermissions);
   const classesForSaisie = isTeacher ? teacherClasses : classes;
   const subjectsForSaisie = isTeacher ? teacherSubjectsInClass : classSubjectsForSaisie;
   const subjectName = subjectsForSaisie.find((s) => s.id === subjectId)?.name ?? subjects.find((s) => s.id === subjectId)?.name ?? "";
@@ -1046,13 +1094,32 @@ export function DashboardGradesPage() {
                   </p>
                 )}
               </div>
-              {gradeDraft.pending && !formLoading ? (
-                <p className="text-sm font-medium text-teal-800">
-                  Saisie conservée sur cet appareil pendant 24 h, même si vous quittez ou redémarrez.
-                  Enregistrer l'envoie en base.
-                </p>
+              {canResetLock && classId && roomId && periodId ? (
+                <div className="flex flex-wrap gap-2">
+                  {entrySubmitted ? (
+                    <button
+                      type="button"
+                      disabled={unlocking || saving}
+                      onClick={() => void handleUnlock(appreciationStep ? "appreciation" : "subject")}
+                      className="rounded-lg border border-teal-300 bg-teal-50 px-3 py-2 text-sm font-medium text-teal-800 hover:bg-teal-100 disabled:opacity-60"
+                    >
+                      {unlocking
+                        ? "Réouverture..."
+                        : appreciationStep
+                          ? "Redonner l’accès (appréciations)"
+                          : "Redonner l’accès (cette matière)"}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={unlocking || saving}
+                    onClick={() => void handleUnlock("class")}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    Reset global (cette salle)
+                  </button>
+                </div>
               ) : null}
-
               {appreciationStep ? (
                 <div className="space-y-4">
                   <p className="text-sm text-slate-600">

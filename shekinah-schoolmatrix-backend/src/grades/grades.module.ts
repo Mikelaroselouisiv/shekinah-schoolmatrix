@@ -4,6 +4,8 @@ import { ClassSubjectCoefficient } from './class-subject-coefficient.entity';
 import { Grade } from './grade.entity';
 import { PreschoolGrade } from './preschool-grade.entity';
 import { PreschoolAppreciation } from './preschool-appreciation.entity';
+import { GradeEntryLock } from './grade-entry-lock.entity';
+import { GradeEntryLockService } from './grade-entry-lock.service';
 import { Student } from '../students/student.entity';
 import { ScheduleSlot } from '../teachers/schedule-slot.entity';
 import { AcademicYear } from '../academic-year/academic-year.entity';
@@ -25,6 +27,7 @@ import { TeachersModule } from '../teachers/teachers.module';
       Grade,
       PreschoolGrade,
       PreschoolAppreciation,
+      GradeEntryLock,
       Student,
       ScheduleSlot,
       AcademicYear,
@@ -38,7 +41,7 @@ import { TeachersModule } from '../teachers/teachers.module';
     TeachersModule,
   ],
   controllers: [GradesController],
-  providers: [GradesService, PreschoolGradesService],
-  exports: [GradesService, PreschoolGradesService],
+  providers: [GradesService, PreschoolGradesService, GradeEntryLockService],
+  exports: [GradesService, PreschoolGradesService, GradeEntryLockService],
 })
 export class GradesModule {}

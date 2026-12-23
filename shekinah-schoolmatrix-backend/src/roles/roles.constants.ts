@@ -197,4 +197,11 @@ export const ROLES_GRADES = [
   ...TEACHER_ROLE_NAMES,
 ];
 
+/** Admin ou directeur pédagogique : peut redonner l’accès de saisie au professeur. */
+export function canResetGradeLock(name?: string | null): boolean {
+  const n = (name ?? '').toUpperCase().trim();
+  if (isFullAccessRoleName(n)) return true;
+  return (ROLES_PEDAGOGIQUE as readonly string[]).includes(n);
+}
+
 export const ROLES_USER_ADMIN = [...ROLES_FULL_SCHOOL];

@@ -209,6 +209,21 @@ export function canSeeSensitiveDashboardStats(
   return ROLES_FULL.includes(roleName);
 }
 
+/** Admin ou directeur pédagogique : redonner l’accès de saisie au professeur. */
+export function canResetGradeLock(
+  roleName?: string | null,
+  rolePermissions?: string[],
+): boolean {
+  if (rolePermissions?.includes('full_access')) return true;
+  const role = (roleName ?? '').toUpperCase().trim();
+  return (
+    ROLES_FULL.includes(role) ||
+    role === 'ADMINISTRATEUR' ||
+    role === 'DIRECTEUR_ADMINISTRATIF' ||
+    ROLES_STUDENT_EDIT.includes(role)
+  );
+}
+
 /** Modification fiche / inscription — direction & coordinateurs uniquement. */
 export function canEditStudent(
   roleName: string,

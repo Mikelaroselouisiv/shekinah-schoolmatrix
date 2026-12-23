@@ -345,6 +345,13 @@ export function isMonitorOnlyRole(roleName: string): boolean {
   return roleName === "PARENT";
 }
 
+/** Admin ou directeur pédagogique : redonner l’accès de saisie au professeur. */
+export function canResetGradeLock(roleName?: string | null, rolePermissions?: string[]): boolean {
+  if (rolePermissions?.includes("full_access")) return true;
+  const role = (roleName ?? "").toUpperCase().trim();
+  return ROLES_FULL.includes(role) || ROLES_PEDAGOGIQUE.includes(role);
+}
+
 /** Accueil monitoring : direction et direction pédagogique. */
 export function canSeeSchoolMonitoring(
   roleName: string,

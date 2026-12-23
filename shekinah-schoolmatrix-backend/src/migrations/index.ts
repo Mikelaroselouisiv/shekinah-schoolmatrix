@@ -41,6 +41,8 @@ import { SchoolVacationClasses1739000000038 } from './1739000000038-SchoolVacati
 import { StudentAbsenceReset1739000000039 } from './1739000000039-StudentAbsenceReset';
 import { PreschoolAppreciation1739000000040 } from './1739000000040-PreschoolAppreciation';
 import { YearEndThresholds1739000000041 } from './1739000000041-YearEndThresholds';
+import { GradeEntryLock1739000000042 } from './1739000000042-GradeEntryLock';
+import { GradeEntryLockRoom1739000000043 } from './1739000000043-GradeEntryLockRoom';
 
 /** Liste des migrations (ordre d’exécution). Utilisée par l’app au démarrage (migrationsRun). */
 export const migrations = [
@@ -87,4 +89,6 @@ export const migrations = [
   StudentAbsenceReset1739000000039,
   PreschoolAppreciation1739000000040,
   YearEndThresholds1739000000041,
+  GradeEntryLock1739000000042,
+  GradeEntryLockRoom1739000000043,
 ];

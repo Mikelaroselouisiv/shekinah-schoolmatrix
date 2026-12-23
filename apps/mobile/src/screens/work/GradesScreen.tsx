@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -12,6 +12,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAwareScrollView, useKeyboardState } from 'react-native-keyboard-controller';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -34,10 +35,12 @@ import {
   getGradesFormData,
   getPeriods,
   getPreschoolAppreciations,
+  getRooms,
   getTeacherClasses,
   getTeacherSubjectsInClass,
   saveGrades,
   savePreschoolAppreciations,
+  unlockGradeEntry,
   setSubjectPreschoolEval,
   type AcademicYear,
   type ClassItem,
@@ -45,11 +48,12 @@ import {
   type PeriodItem,
   type PreschoolAppreciationRow,
   type PreschoolGradeRow,
+  type RoomItem,
   type SubjectItem,
 } from '../../services/api';
 import type { WorkStackParamList } from '../../navigation/types';
 import { AccessDenied, useCanAccess } from '../../lib/access';
-import { isTeacherRole } from '../../lib/permissions';
+import { canResetGradeLock, isTeacherRole } from '../../lib/permissions';
 import {
   PRESCHOOL_EVAL_FREQUENCY,
   PRESCHOOL_EVAL_LEVEL,
@@ -63,7 +67,7 @@ import { useGradeEntryDraft, type GradeDraftScope } from '../../lib/gradeDraft';
 
 type Props = NativeStackScreenProps<WorkStackParamList, 'Grades'>;
 
-type PickerKind = 'year' | 'class' | 'subject' | 'period' | null;
+type PickerKind = 'year' | 'class' | 'room' | 'subject' | 'period' | null;
 
 const TONE: Record<string, { ink: string; wash: string }> = {
   EXCELLENT: { ink: '#3F6212', wash: '#F3F7EA' },
@@ -92,7 +96,7 @@ function initialOf(name: string) {
 
 export function GradesScreen({}: Props) {
   const allowed = useCanAccess('grades');
-  const { roleName, user } = useAuth();
+  const { roleName, rolePermissions, user } = useAuth();
   const { context, theme } = useSchool();
   const insets = useSafeAreaInsets();
   const isTeacher = isTeacherRole(roleName);
@@ -100,11 +104,13 @@ export function GradesScreen({}: Props) {
 
   const [years, setYears] = useState<AcademicYear[]>([]);
   const [classes, setClasses] = useState<ClassItem[]>([]);
+  const [rooms, setRooms] = useState<RoomItem[]>([]);
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
   const [periods, setPeriods] = useState<PeriodItem[]>([]);
 
   const [yearId, setYearId] = useState(context?.academic_year?.id || '');
   const [classId, setClassId] = useState('');
+  const [roomId, setRoomId] = useState('');
   const [subjectId, setSubjectId] = useState('');
   const [periodId, setPeriodId] = useState('');
 
@@ -116,6 +122,8 @@ export function GradesScreen({}: Props) {
   const [isLastPeriod, setIsLastPeriod] = useState(false);
   const [defaultCoef, setDefaultCoef] = useState<number | null>(null);
   const [canEdit, setCanEdit] = useState(true);
+  const [entrySubmitted, setEntrySubmitted] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
   const [teacherName, setTeacherName] = useState<string | null>(null);
 
   const [bootLoading, setBootLoading] = useState(true);
@@ -146,8 +154,8 @@ export function GradesScreen({}: Props) {
     rows,
     preschoolRows: appreciationStep ? appreciationRows : preschoolRows,
   });
-  const appreciationList = useRef<FlatList<{ student_id: string }>>(null);
   const appreciationInputs = useRef<Record<string, TextInput | null>>({});
+  const keyboardVisible = useKeyboardState((state) => state.isVisible);
 
   useEffect(() => {
     if (!isPreschool) setPreschoolStep('notes');
@@ -248,9 +256,32 @@ export function GradesScreen({}: Props) {
     };
   }, [classId, isTeacher]);
 
+  useEffect(() => {
+    if (isTeacher) return;
+    setRoomId('');
+    setRooms([]);
+    if (!classId) return;
+    let cancelled = false;
+    getRooms(classId)
+      .then((list) => {
+        if (cancelled) return;
+        const next = list
+          .filter((room) => room.active !== false && (!room.class_id || room.class_id === classId))
+          .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+        setRooms(next);
+        if (next.length === 1) setRoomId(next[0].id);
+      })
+      .catch(() => {
+        if (!cancelled) setRooms([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [classId, isTeacher]);
+
   const loadAppreciations = useCallback(async () => {
     gradeDraft.hold();
-    if (!yearId || !classId || !periodId) {
+    if (!yearId || !classId || !periodId || (!isTeacher && !roomId)) {
       setAppreciationRows([]);
       return;
     }
@@ -272,10 +303,12 @@ export function GradesScreen({}: Props) {
         academic_year_id: yearId,
         class_id: classId,
         period_id: periodId,
+        room_id: isTeacher ? undefined : roomId,
       });
       if (!still()) return;
       const editable = data.can_edit !== false;
       setCanEdit(editable);
+      setEntrySubmitted(!!data.submitted);
       const merged = await gradeDraft.capture(scope, data.rows, 'preschool', editable, still);
       if (!still()) return;
       setAppreciationRows(merged);
@@ -287,7 +320,7 @@ export function GradesScreen({}: Props) {
     } finally {
       if (still()) setFormLoading(false);
     }
-  }, [yearId, classId, periodId, latestForm, draftUserId, gradeDraft.hold, gradeDraft.capture]);
+  }, [yearId, classId, roomId, periodId, isTeacher, latestForm, draftUserId, gradeDraft.hold, gradeDraft.capture]);
 
   const loadForm = useCallback(async () => {
     gradeDraft.hold();
@@ -295,7 +328,7 @@ export function GradesScreen({}: Props) {
       await loadAppreciations();
       return;
     }
-    if (!yearId || !classId || !subjectId || !periodId) {
+    if (!yearId || !classId || !subjectId || !periodId || (!isTeacher && !roomId)) {
       setRows([]);
       setPreschoolRows([]);
       return;
@@ -319,11 +352,13 @@ export function GradesScreen({}: Props) {
         class_id: classId,
         subject_id: subjectId,
         period_id: periodId,
+        room_id: isTeacher ? undefined : roomId,
         preschool: isPreschool,
       });
       if (!still()) return;
       const editable = data.can_edit !== false;
       setCanEdit(editable);
+      setEntrySubmitted(!!data.submitted);
       setTeacherName(data.teacher?.name || null);
       setDefaultCoef(data.default_coefficient ?? null);
       setEvalMode(data.eval_mode === 'FREQUENCY' ? 'FREQUENCY' : 'LEVEL');
@@ -359,14 +394,14 @@ export function GradesScreen({}: Props) {
     } finally {
       if (still()) setFormLoading(false);
     }
-  }, [yearId, classId, subjectId, periodId, isPreschool, appreciationStep, loadAppreciations, latestForm, draftUserId, gradeDraft.hold, gradeDraft.capture]);
+  }, [yearId, classId, roomId, subjectId, periodId, isTeacher, isPreschool, appreciationStep, loadAppreciations, latestForm, draftUserId, gradeDraft.hold, gradeDraft.capture]);
 
   useEffect(() => {
     void loadForm();
   }, [loadForm]);
 
   async function handleSave() {
-    if (!canEdit || !yearId || !classId || !periodId) return;
+    if (!canEdit || !yearId || !classId || !periodId || (!isTeacher && !roomId)) return;
     if (!appreciationStep && !subjectId) return;
     const scope: GradeDraftScope | null = draftUserId
       ? {
@@ -387,6 +422,7 @@ export function GradesScreen({}: Props) {
           academic_year_id: yearId,
           class_id: classId,
           period_id: periodId,
+          room_id: isTeacher ? undefined : roomId,
           appreciations: appreciationRows.map((r) => ({
             student_id: r.student_id,
             text: r.appreciation?.trim() || '',
@@ -395,6 +431,7 @@ export function GradesScreen({}: Props) {
         await gradeDraft.forget(scope);
         gradeDraft.acceptCurrent();
         await loadAppreciations();
+        setEntrySubmitted(true);
         setSuccess('Appréciations enregistrées.');
         return;
       }
@@ -404,6 +441,7 @@ export function GradesScreen({}: Props) {
           class_id: classId,
           subject_id: subjectId,
           period_id: periodId,
+          room_id: isTeacher ? undefined : roomId,
           preschool: true,
           grades: preschoolRows.map((r) => ({
             student_id: r.student_id,
@@ -427,6 +465,7 @@ export function GradesScreen({}: Props) {
           class_id: classId,
           subject_id: subjectId,
           period_id: periodId,
+          room_id: isTeacher ? undefined : roomId,
           grades: rows.map((r) => ({
             student_id: r.student_id,
             coefficient: r.coefficient ?? defaultCoef ?? 1,
@@ -438,6 +477,7 @@ export function GradesScreen({}: Props) {
       await gradeDraft.forget(scope);
       gradeDraft.acceptCurrent();
       await loadForm();
+      setEntrySubmitted(true);
       setSuccess('Notes enregistrées.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Échec enregistrement');
@@ -447,10 +487,48 @@ export function GradesScreen({}: Props) {
     }
   }
 
+  function confirmUnlock(scope: 'subject' | 'appreciation' | 'class') {
+    const message =
+      scope === 'class'
+        ? 'Redonner l’accès au professeur pour toutes les matières de cette salle et ce contrôle ? Les notes déjà enregistrées restent en place.'
+        : scope === 'appreciation'
+          ? 'Redonner l’accès au professeur pour les appréciations de cette salle ? Les textes déjà enregistrés restent en place.'
+          : 'Redonner l’accès au professeur pour cette matière dans cette salle ? Les notes déjà enregistrées restent en place.';
+    Alert.alert('Redonner l’accès', message, [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Confirmer', onPress: () => void handleUnlock(scope) },
+    ]);
+  }
+
+  async function handleUnlock(scope: 'subject' | 'appreciation' | 'class') {
+    if (!yearId || !classId || !roomId || !periodId) return;
+    if (scope === 'subject' && !subjectId) return;
+    setUnlocking(true);
+    setError('');
+    setSuccess('');
+    try {
+      await unlockGradeEntry({
+        academic_year_id: yearId,
+        class_id: classId,
+        period_id: periodId,
+        room_id: roomId,
+        subject_id: subjectId || undefined,
+        scope: scope === 'class' ? 'room' : scope,
+      });
+      await loadForm();
+      setSuccess('Accès redonné. Le professeur peut enregistrer à nouveau.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de redonner l’accès');
+    } finally {
+      setUnlocking(false);
+    }
+  }
+
   const yearLabel = years.find((y) => y.id === yearId)?.name || 'Année';
   const classLabel = selectedClass?.name || 'Classe';
   const subjectLabel = subjects.find((s) => s.id === subjectId)?.name || 'Matière';
   const periodLabel = periods.find((p) => p.id === periodId)?.name || 'Contrôle';
+  const roomLabel = rooms.find((room) => room.id === roomId)?.name || 'Choisir';
 
   const pickerItems = useMemo(() => {
     if (picker === 'year') return years.map((y) => ({ id: y.id, label: y.name }));
@@ -459,14 +537,16 @@ export function GradesScreen({}: Props) {
         id: c.id,
         label: c.is_preschool ? `${c.name} (préscolaire)` : c.name,
       }));
+    if (picker === 'room') return rooms.map((room) => ({ id: room.id, label: room.name }));
     if (picker === 'subject') return subjects.map((s) => ({ id: s.id, label: s.name }));
     if (picker === 'period') return periods.map((p) => ({ id: p.id, label: p.name }));
     return [];
-  }, [picker, years, classes, subjects, periods]);
+  }, [picker, years, classes, rooms, subjects, periods]);
 
   function onPick(id: string) {
     if (picker === 'year') setYearId(id);
     if (picker === 'class') setClassId(id);
+    if (picker === 'room') setRoomId(id);
     if (picker === 'subject') setSubjectId(id);
     if (picker === 'period') setPeriodId(id);
     setPicker(null);
@@ -482,8 +562,8 @@ export function GradesScreen({}: Props) {
 
   const listData = appreciationStep ? appreciationRows : isPreschool ? preschoolRows : rows;
   const ready = appreciationStep
-    ? !!(yearId && classId && periodId)
-    : !!(yearId && classId && subjectId && periodId);
+    ? !!(yearId && classId && periodId && (isTeacher || roomId))
+    : !!(yearId && classId && subjectId && periodId && (isTeacher || roomId));
 
   if (!allowed) {
     return <AccessDenied />;
@@ -496,20 +576,36 @@ export function GradesScreen({}: Props) {
       : rows.filter((row) => row.grade_value != null).length;
   const emptyTitle = !classId
     ? 'Choisissez une classe'
-    : !subjectId
-      ? 'Choisissez une matière'
-      : !periodId
-        ? 'Choisissez une période'
-        : 'Choisissez une année';
+    : !isTeacher && !roomId
+      ? 'Choisissez une salle'
+      : !subjectId
+        ? 'Choisissez une matière'
+        : !periodId
+          ? 'Choisissez une période'
+          : 'Choisissez une année';
   const selectedPickerId =
-    picker === 'year' ? yearId : picker === 'class' ? classId : picker === 'subject' ? subjectId : periodId;
+    picker === 'year'
+      ? yearId
+      : picker === 'class'
+        ? classId
+        : picker === 'room'
+          ? roomId
+          : picker === 'subject'
+            ? subjectId
+            : periodId;
 
   return (
     <Screen style={{ paddingHorizontal: 0, paddingBottom: 0 }}>
-      <KeyboardAvoidingView
+      <KeyboardAwareScrollView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 0}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
+        bottomOffset={24}
+        extraKeyboardSpace={24}
+        contentContainerStyle={[
+          styles.page,
+          { paddingBottom: (keyboardVisible ? 32 : 140) + insets.bottom },
+        ]}
       >
       <View style={styles.top}>
         <Title>Examens</Title>
@@ -533,7 +629,7 @@ export function GradesScreen({}: Props) {
         {isTeacher ? (
           <View style={styles.teacherHead}>
             {classes.length > 1 ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pillRow}>
+              <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pillRow}>
                 {classes.map((item) => {
                   const on = item.id === classId;
                   return (
@@ -562,7 +658,7 @@ export function GradesScreen({}: Props) {
             </View>
 
             {appreciationStep ? null : subjects.length > 1 ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pillRow}>
+              <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pillRow}>
                 {subjects.map((item) => {
                   const on = item.id === subjectId;
                   return (
@@ -584,6 +680,12 @@ export function GradesScreen({}: Props) {
           <View style={styles.filters}>
             <SelectChip label="Année" value={yearLabel} onPress={() => setPicker('year')} />
             <SelectChip label="Classe" value={classLabel} onPress={() => setPicker('class')} />
+            <SelectChip
+              label="Salle"
+              value={roomLabel}
+              onPress={() => setPicker('room')}
+              disabled={!classId || rooms.length === 0}
+            />
             {appreciationStep ? null : (
             <SelectChip
               label="Matière"
@@ -649,13 +751,30 @@ export function GradesScreen({}: Props) {
           </View>
         ) : null}
 
-        {gradeDraft.pending && !formLoading ? (
-          <View style={styles.draftBanner}>
-            <Ionicons name="time-outline" size={14} color="#0F766E" />
-            <Text style={styles.draftText}>
-              Conservée sur ce téléphone pendant 24 h, même après un appel ou un redémarrage.
-              Enregistrer l'envoie en base.
-            </Text>
+        {canResetGradeLock(roleName, rolePermissions) && classId && roomId && periodId ? (
+          <View style={styles.unlockRow}>
+            {entrySubmitted && (appreciationStep || subjectId) ? (
+              <Pressable
+                onPress={() => confirmUnlock(appreciationStep ? 'appreciation' : 'subject')}
+                disabled={unlocking}
+                style={[styles.unlockBtn, unlocking && { opacity: 0.55 }]}
+              >
+                <Text style={styles.unlockBtnText}>
+                  {unlocking
+                    ? 'Réouverture…'
+                    : appreciationStep
+                      ? 'Redonner l’accès (appréciations)'
+                      : 'Redonner l’accès (cette matière)'}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => confirmUnlock('class')}
+              disabled={unlocking}
+              style={[styles.unlockBtnGhost, unlocking && { opacity: 0.55 }]}
+            >
+              <Text style={styles.unlockBtnGhostText}>Reset global (cette salle)</Text>
+            </Pressable>
           </View>
         ) : null}
 
@@ -684,26 +803,18 @@ export function GradesScreen({}: Props) {
         <View style={styles.loadingList}>
           <ActivityIndicator color={theme.primary} />
         </View>
+      ) : listData.length === 0 ? (
+        <EmptyState title="Aucun élève" />
       ) : (
-        <FlatList
-          ref={appreciationStep ? appreciationList : undefined}
-          data={listData as { student_id: string }[]}
-          keyExtractor={(item) => item.student_id}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="interactive"
-          contentContainerStyle={[styles.list, { paddingBottom: 140 + insets.bottom }]}
-          ListEmptyComponent={<EmptyState title="Aucun élève" />}
-          onScrollToIndexFailed={() => undefined}
-          renderItem={({ item, index }) =>
+        <View style={styles.list}>
+          {(listData as { student_id: string }[]).map((item, index) =>
             appreciationStep ? (
               <AppreciationRow
+                key={item.student_id}
                 row={item as PreschoolAppreciationRow}
                 editable={canEdit}
                 inputRef={(node) => {
                   appreciationInputs.current[item.student_id] = node;
-                }}
-                onFocus={() => {
-                  appreciationList.current?.scrollToIndex({ index, viewPosition: 0.08, animated: true });
                 }}
                 onNext={
                   index < appreciationRows.length - 1
@@ -718,6 +829,7 @@ export function GradesScreen({}: Props) {
               />
             ) : isPreschool ? (
               <PreschoolRow
+                key={item.student_id}
                 row={item as PreschoolGradeRow}
                 editable={canEdit}
                 evalMode={evalMode}
@@ -730,6 +842,7 @@ export function GradesScreen({}: Props) {
               />
             ) : (
               <StandardRow
+                key={item.student_id}
                 row={item as GradeFormRow}
                 editable={canEdit}
                 defaultCoef={defaultCoef}
@@ -737,12 +850,13 @@ export function GradesScreen({}: Props) {
                   setRows((prev) => prev.map((r) => (r.student_id === next.student_id ? next : r)))
                 }
               />
-            )
-          }
-        />
+            ),
+          )}
+        </View>
       )}
+      </KeyboardAwareScrollView>
 
-      {ready && listData.length > 0 && canEdit ? (
+      {ready && listData.length > 0 && canEdit && !keyboardVisible ? (
         <View style={[styles.sticky, { paddingBottom: Math.max(insets.bottom, Platform.OS === 'android' ? 48 : 12) }]}>
           <Text style={styles.stickyMeta}>
             {notedCount} / {listData.length}
@@ -793,7 +907,6 @@ export function GradesScreen({}: Props) {
           </View>
         </View>
       </Modal>
-      </KeyboardAvoidingView>
     </Screen>
   );
 }
@@ -1036,14 +1149,12 @@ function AppreciationRow({
   row,
   editable,
   inputRef,
-  onFocus,
   onNext,
   onChange,
 }: {
   row: PreschoolAppreciationRow;
   editable: boolean;
   inputRef: (node: TextInput | null) => void;
-  onFocus: () => void;
   onNext?: () => void;
   onChange: (appreciation: string) => void;
 }) {
@@ -1061,12 +1172,11 @@ function AppreciationRow({
         ref={inputRef}
         editable={editable}
         multiline
-        scrollEnabled
+        scrollEnabled={false}
         blurOnSubmit={false}
         textAlignVertical="top"
         value={row.appreciation || ''}
         onChangeText={onChange}
-        onFocus={onFocus}
         placeholder="Écrire l’appréciation générale"
         placeholderTextColor={colors.textMuted}
         style={styles.appreciationEditor}
@@ -1082,6 +1192,7 @@ function AppreciationRow({
 }
 
 const styles = StyleSheet.create({
+  page: { flexGrow: 1 },
   top: { paddingHorizontal: 20, paddingBottom: 8, gap: 10 },
   filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
@@ -1126,16 +1237,23 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   lockText: { flex: 1, color: '#C2410C', fontSize: 13, fontWeight: '600' },
-  draftBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  unlockRow: { gap: 8 },
+  unlockBtn: {
     backgroundColor: '#F0FDFA',
     borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  draftText: { flex: 1, color: '#0F766E', fontSize: 13, fontWeight: '600' },
+  unlockBtnText: { color: '#0F766E', fontSize: 13, fontWeight: '700' },
+  unlockBtnGhost: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  unlockBtnGhostText: { color: colors.ink, fontSize: 13, fontWeight: '700' },
   successBanner: {
     flexDirection: 'row',
     alignItems: 'center',
